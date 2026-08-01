@@ -101,18 +101,13 @@ NTSTATUS cs35l41_reg_bulk_read(_In_ PCS35L41_CONTEXT pDevice, UINT32 reg, UINT32
 #define DBG_PNP   2
 #define DBG_IOCTL 4
 
-#if 0
 #define Cs35l41Print(dbglevel, dbgcatagory, fmt, ...) {          \
     if (Cs35l41DebugLevel >= dbglevel &&                         \
-        (Cs35l41DebugCatagories && dbgcatagory))                 \
+        (Cs35l41DebugCatagories & (dbgcatagory)))                \
 	    {                                                           \
 		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, DRIVERNAME fmt, __VA_ARGS__);                             \
 	    }                                                           \
 }
-#else
-#define Cs35l41Print(dbglevel, fmt, ...) {                       \
-}
-#endif
 
 #endif
 

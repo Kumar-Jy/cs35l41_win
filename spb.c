@@ -472,8 +472,8 @@ SpbWriteRead(
 
 	NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
 
-	if (SendData == NULL || SendLength <= 0 ||
-		Data == NULL || Length <= 0)
+	if (SendData == NULL || SendLength == 0 ||
+		Data == NULL || Length == 0)
 	{
 		status = STATUS_INVALID_PARAMETER;
 		Cs35l41Print(

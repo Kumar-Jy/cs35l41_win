@@ -119,6 +119,9 @@
       <TreatWarningAsError>false</TreatWarningAsError>
       <WppEnabled>true</WppEnabled>
     </ClCompile>
+    <CopyFileToFolders>
+      <DestinationFolders>$(OutDir);$(OutDir)/cs35l41</DestinationFolders>
+    </CopyFileToFolders>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
     <DriverSign>
@@ -128,6 +131,9 @@
       <TreatWarningAsError>false</TreatWarningAsError>
       <WppEnabled>true</WppEnabled>
     </ClCompile>
+    <CopyFileToFolders>
+      <DestinationFolders>$(OutDir);$(OutDir)/cs35l41</DestinationFolders>
+    </CopyFileToFolders>
   </ItemDefinitionGroup>
   <ItemGroup>
     <FilesToPackage Include="$(TargetPath)" />

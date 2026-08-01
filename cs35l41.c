@@ -2,7 +2,7 @@
 #include "cs35l41_dsp.h"
 
 static ULONG Cs35l41DebugLevel = 100;
-static ULONG Cs35l41DebugCatagories = DBG_INIT || DBG_PNP || DBG_IOCTL;
+static ULONG Cs35l41DebugCatagories = DBG_INIT | DBG_PNP | DBG_IOCTL;
 
 static const struct cs35l41_otp_packed_element_t otp_map_1[] = {
 	/* addr         shift   size */
@@ -351,10 +351,12 @@ NTSTATUS cs35l41_reg_read(
 ) {
 	NTSTATUS status;
 	UINT32 regBE = _byteswap_ulong(reg);
-
 	UINT32 raw_data = 0;
+
 	status = SpbWriteRead(&pDevice->I2CContext, &regBE, sizeof(UINT32), &raw_data, sizeof(UINT32), 0);
-	*data = _byteswap_ulong(raw_data);
+	if (NT_SUCCESS(status)) {
+		*data = _byteswap_ulong(raw_data);
+	}
 
 	return status;
 }
@@ -368,7 +370,7 @@ NTSTATUS cs35l41_reg_bulk_read(
 	NTSTATUS status = STATUS_IO_DEVICE_ERROR;
 	UINT32 regBE = _byteswap_ulong(reg);
 
-	status = SpbWriteRead(&pDevice->I2CContext, &regBE, sizeof(UINT32), data, (UINT16)length, 0);
+	status = SpbWriteRead(&pDevice->I2CContext, &regBE, sizeof(UINT32), data, (USHORT)length, 0);
 	
 	return status;
 }
@@ -413,7 +415,8 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 {
 	const struct cs35l41_otp_map_element_t* otp_map_match;
 	const struct cs35l41_otp_packed_element_t* otp_map;
-	INT32 bit_offset, word_offset, ret;
+	NTSTATUS ret;
+	UINT32 bit_offset, word_offset;
 	UINT32 bit_sum = 8;
 	UINT32 otp_val, otp_id_reg;
 	UINT32* otp_mem;
@@ -427,7 +430,7 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 		return STATUS_NO_MEMORY;
 
 	ret = cs35l41_reg_read(pDevice, CS35L41_OTPID, &otp_id_reg);
-	if (ret) {
+	if (!NT_SUCCESS(ret)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 			"Read OTP ID failed: %d\n", ret);
 		goto exit;
@@ -443,7 +446,7 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 	}
 
 	ret = cs35l41_reg_bulk_read(pDevice, CS35L41_OTP_MEM0, otp_mem, CS35L41_OTP_SIZE_WORDS);
-	if (ret) {
+	if (!NT_SUCCESS(ret)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 			"Read OTP Mem failed: %d\n", ret);
 		goto exit;
@@ -466,14 +469,12 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 				(32 - bit_offset);
 			bit_offset += otp_map[i].size - 32;
 		}
-		else if (bit_offset + otp_map[i].size - 1 >= 0) {
+		else {
 			otp_val = (otp_mem[word_offset] &
 				GENMASK(bit_offset + otp_map[i].size - 1, bit_offset)
 				) >> bit_offset;
 			bit_offset += otp_map[i].size;
 		}
-		else /* both bit_offset and otp_map[i].size are 0 */
-			otp_val = 0;
 
 		bit_sum += otp_map[i].size;
 
@@ -487,7 +488,7 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 				GENMASK(otp_map[i].shift + otp_map[i].size - 1,
 					otp_map[i].shift),
 				otp_val << otp_map[i].shift);
-			if (ret < 0) {
+			if (!NT_SUCCESS(ret)) {
 				Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 					"Write OTP val failed: %d\n", ret);
 				goto exit;
@@ -507,7 +508,7 @@ static NTSTATUS cs35l41_boost_config(PCS35L41_CONTEXT pDevice, INT32 boost_ind,
 	INT32 boost_cap, INT32 boost_ipk)
 {
 	UINT8 bst_lbst_val, bst_cbst_range, bst_ipk_scaled;
-	INT32 ret;
+	NTSTATUS ret;
 
 	switch (boost_ind) {
 	case 1000:	/* 1.0 uH */
@@ -562,7 +563,7 @@ static NTSTATUS cs35l41_boost_config(PCS35L41_CONTEXT pDevice, INT32 boost_ind,
 		<< CS35L41_BST_K1_SHIFT |
 		cs35l41_bst_k2_table[bst_lbst_val][bst_cbst_range]
 		<< CS35L41_BST_K2_SHIFT);
-	if (ret) {
+	if (!NT_SUCCESS(ret)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 			"Failed to write boost coefficients: %d\n", ret);
 		return ret;
@@ -573,7 +574,7 @@ static NTSTATUS cs35l41_boost_config(PCS35L41_CONTEXT pDevice, INT32 boost_ind,
 		cs35l41_bst_slope_table[bst_lbst_val]
 		<< CS35L41_BST_SLOPE_SHIFT |
 		bst_lbst_val << CS35L41_BST_LBST_VAL_SHIFT);
-	if (ret) {
+	if (!NT_SUCCESS(ret)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 			"Failed to write boost slope/inductor value: %d\n", ret);
 		return ret;
@@ -583,16 +584,16 @@ static NTSTATUS cs35l41_boost_config(PCS35L41_CONTEXT pDevice, INT32 boost_ind,
 
 	ret = cs35l41_reg_update_bits(pDevice, CS35L41_BSTCVRT_PEAK_CUR, CS35L41_BST_IPK_MASK,
 		bst_ipk_scaled << CS35L41_BST_IPK_SHIFT);
-	if (ret) {
+	if (!NT_SUCCESS(ret)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 			"Failed to write boost inductor peak current: %d\n", ret);
 		return ret;
 	}
 
-	cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2, CS35L41_BST_EN_MASK,
+	ret = cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2, CS35L41_BST_EN_MASK,
 		CS35L41_BST_EN_DEFAULT << CS35L41_BST_EN_SHIFT);
 
-	return 0;
+	return ret;
 }
 
 void udelay(ULONG usec) {
@@ -607,15 +608,23 @@ void msleep(ULONG msec) {
 
 static NTSTATUS cs35l41_amp_enable(PCS35L41_CONTEXT pDevice)
 {
-	//pup patch
-	cs35l41_reg_write(pDevice, CS35L41_TEST_KEY_CTL, 0x00000055);
-	cs35l41_reg_write(pDevice, CS35L41_TEST_KEY_CTL, 0x000000AA);
-	cs35l41_reg_write(pDevice, 0x00002084, 0x002F1AA0);
-	cs35l41_reg_write(pDevice, CS35L41_TEST_KEY_CTL, 0x000000CC);
-	cs35l41_reg_write(pDevice, CS35L41_TEST_KEY_CTL, 0x00000033);
+	NTSTATUS status;
 
-	cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL1, CS35L41_GLOBAL_EN_MASK,
+	//pup patch
+	status = cs35l41_reg_write(pDevice, CS35L41_TEST_KEY_CTL, 0x00000055);
+	if (!NT_SUCCESS(status)) return status;
+	status = cs35l41_reg_write(pDevice, CS35L41_TEST_KEY_CTL, 0x000000AA);
+	if (!NT_SUCCESS(status)) return status;
+	status = cs35l41_reg_write(pDevice, 0x00002084, 0x002F1AA0);
+	if (!NT_SUCCESS(status)) return status;
+	status = cs35l41_reg_write(pDevice, CS35L41_TEST_KEY_CTL, 0x000000CC);
+	if (!NT_SUCCESS(status)) return status;
+	status = cs35l41_reg_write(pDevice, CS35L41_TEST_KEY_CTL, 0x00000033);
+	if (!NT_SUCCESS(status)) return status;
+
+	status = cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL1, CS35L41_GLOBAL_EN_MASK,
 		1 << CS35L41_GLOBAL_EN_SHIFT);
+	if (!NT_SUCCESS(status)) return status;
 	msleep(1);
 
 	return STATUS_SUCCESS;
@@ -627,10 +636,9 @@ static NTSTATUS cs35l41_amp_disable(PCS35L41_CONTEXT pDevice)
 		CS35L41_GLOBAL_EN_MASK, 0);
 
 	BOOLEAN pdn = FALSE;
-	UINT32 val, i;
+	UINT32 val = 0, i;
 	for (i = 0; i < 100; i++) {
-		cs35l41_reg_read(pDevice, CS35L41_IRQ1_STATUS1,
-			&val);
+		cs35l41_reg_read(pDevice, CS35L41_IRQ1_STATUS1, &val);
 		if (val & CS35L41_PDN_DONE_MASK) {
 			pdn = TRUE;
 			break;
@@ -640,12 +648,11 @@ static NTSTATUS cs35l41_amp_disable(PCS35L41_CONTEXT pDevice)
 
 	if (!pdn)
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-			"PDN failed\n");//warning
+			"PDN failed\n");
 
 	cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
 		CS35L41_PDN_DONE_MASK);
 
-	//pdn patch
 	cs35l41_reg_write(pDevice, CS35L41_TEST_KEY_CTL, 0x00000055);
 	cs35l41_reg_write(pDevice, CS35L41_TEST_KEY_CTL, 0x000000AA);
 	cs35l41_reg_write(pDevice, 0x00002084, 0x002F1AA3);
@@ -683,6 +690,11 @@ static NTSTATUS cs35l41_component_set_sysclk(PCS35L41_CONTEXT pDevice,
 	cs35l41_reg_write(pDevice, CS35L41_TEST_KEY_CTL, 0x00000033);
 
 	extclk_cfg = cs35l41_get_clk_config(freq);
+	if (extclk_cfg < 0) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"No clock config for freq %d\n", freq);
+		return STATUS_INVALID_PARAMETER;
+	}
 
 	cs35l41_reg_update_bits(pDevice,
 		CS35L41_SP_RATE_CTRL, 0x3F,
@@ -841,6 +853,11 @@ NTSTATUS cs35l41_set_cspl_mbox_cmd(PCS35L41_CONTEXT pDevice, enum cs35l41_cspl_m
 			continue;
 		}
 
+		if (sts == CSPL_MBOX_STS_ERROR || sts == CSPL_MBOX_STS_ERROR2) {
+			Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT, "CSPL Error Detected (status=%u)\n", sts);
+			return STATUS_UNSUCCESSFUL;
+		}
+
 		if (!cs35l41_check_cspl_mbox_sts(cmd, sts)) {
 			Cs35l41Print(DEBUG_LEVEL_VERBOSE, DBG_INIT, "[%u] cmd %u returned invalid sts %u\n", i, cmd, sts);
 		}
@@ -856,21 +873,44 @@ NTSTATUS cs35l41_set_cspl_mbox_cmd(PCS35L41_CONTEXT pDevice, enum cs35l41_cspl_m
 
 static NTSTATUS cs35l41_dsp_mbox_start(PCS35L41_CONTEXT pDevice)
 {
-	UINT32 fw_status;
+	UINT32 fw_status = 0;
+	NTSTATUS status;
+	UINT32 i;
+	UINT32 halo_state = 0xDEAD;
+	UINT32 cspl_state = 0xDEAD;
 
-	cs35l41_reg_read(pDevice, CS35L41_DSP_MBOX_2, &fw_status);
+	cs35l41_reg_read(pDevice, HALO_STATE, &halo_state);
+	cs35l41_reg_read(pDevice, CSPL_STATE, &cspl_state);
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"mbox_start entry: HALO_STATE=0x%08x CSPL_STATE=0x%08x\n",
+		halo_state, cspl_state);
 
-	switch (fw_status) {
-	case CSPL_MBOX_STS_RUNNING:
-	case CSPL_MBOX_STS_PAUSED:
-		break;
-	default:
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT, "Firmware status is invalid: %u\n",
-			fw_status);
-		return STATUS_INVALID_PARAMETER;
+	for (i = 0; i < 20; i++) {
+		status = cs35l41_reg_read(pDevice, CS35L41_DSP_MBOX_2, &fw_status);
+		if (!NT_SUCCESS(status)) {
+			Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT, "mbox_start: MBOX_2 read failed: 0x%x (attempt %u)\n",
+				status, i);
+			msleep(5);
+			continue;
+		}
+
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT, "mbox_start: MBOX_2 = %u (attempt %u)\n",
+			fw_status, i);
+
+		switch (fw_status) {
+		case CSPL_MBOX_STS_PAUSED:
+			return cs35l41_set_cspl_mbox_cmd(pDevice, CSPL_MBOX_CMD_RESUME);
+		case CSPL_MBOX_STS_RUNNING:
+			return STATUS_SUCCESS;
+		default:
+			msleep(5);
+			break;
+		}
 	}
 
-	return cs35l41_set_cspl_mbox_cmd(pDevice, CSPL_MBOX_CMD_RESUME);
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT, "Firmware status is invalid: %u\n",
+		fw_status);
+	return STATUS_INVALID_PARAMETER;
 }
 
 NTSTATUS
@@ -940,7 +980,7 @@ GetDeviceUID(
 		goto Exit;
 	}
 
-	UINT32 uid;
+	UINT32 uid = 0;
 	if (outputBuffer->Argument[0].DataLength >= 4) {
 		uid = *(UINT32*)outputBuffer->Argument->Data;
 	}
@@ -1116,6 +1156,14 @@ StartCodec(
 		return status;
 	}
 
+	status = cs35l41_reg_write(pDevice, CS35L41_SFT_RESET, CS35L41_SOFTWARE_RESET_VALUE);
+	if (!NT_SUCCESS(status)) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_PNP,
+			"Failed to write software reset: 0x%x\n", status);
+		return status;
+	}
+	msleep(2);
+
 	UINT32 int_status;
 	INT32 timeout = 100;
 	do {
@@ -1138,18 +1186,17 @@ StartCodec(
 		return status;
 	}
 
-	INT32 revid = -1;
-	status = cs35l41_reg_read(pDevice, CS35L41_DEVID, (UINT32*)&revid);
-	if (revid < 0) {
+	UINT32 devid = 0;
+	status = cs35l41_reg_read(pDevice, CS35L41_DEVID, &devid);
+	if (!NT_SUCCESS(status)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_PNP,
 			"Failed to read device ID\n");
-		status = STATUS_IO_DEVICE_ERROR;
 		return status;
 	}
 
-	if (revid != CS35L41_CHIP_ID) {
+	if (devid != CS35L41_CHIP_ID) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_PNP,
-			"Invalid device id (0x%x), expected 0x%x\n", revid, CS35L41_CHIP_ID);
+			"Invalid device id (0x%x), expected 0x%x\n", devid, CS35L41_CHIP_ID);
 		status = STATUS_IO_DEVICE_ERROR;
 		return status;
 	}
@@ -1157,6 +1204,8 @@ StartCodec(
 	UINT32 reg_revid = 0;
 	status = cs35l41_reg_read(pDevice, CS35L41_REVID, &reg_revid);
 	if (!NT_SUCCESS(status)) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_PNP,
+			"Failed to read revision ID\n");
 		return status;
 	}
 
@@ -1235,11 +1284,11 @@ StartCodec(
 	if (!NT_SUCCESS(status))
 		return status;
 
+	//Start DSP core and send mbox start
 	status = cs35l41_dsp_run(pDevice);
 	if (!NT_SUCCESS(status))
 		return status;
 
-	//DSP1 on
 	status = cs35l41_dsp_mbox_start(pDevice);
 	if (!NT_SUCCESS(status))
 		return status;
@@ -1300,16 +1349,23 @@ StopCodec(
 ) {
 	NTSTATUS status = STATUS_SUCCESS;
 
-	status = cs35l41_amp_disable(pDevice);
-
 	cs35l41_set_cspl_mbox_cmd(pDevice, CSPL_MBOX_CMD_PAUSE);
+
+	cs35l41_amp_disable(pDevice);
+
+	cs_dsp_halo_stop_core(pDevice);
 
 	pDevice->dsp.fw_id = 0;
 	pDevice->dsp.fw_id_version = 0;
 
-	//pDevice->dsp.booted = FALSE;
+	pDevice->dsp.booted = FALSE;
+	pDevice->dsp.running = FALSE;
 
-	ExFreePoolWithTag(pDevice->dsp.alg_regions, CS35L41_POOL_TAG);
+	if (pDevice->dsp.alg_regions != NULL) {
+		ExFreePoolWithTag(pDevice->dsp.alg_regions, CS35L41_POOL_TAG);
+		pDevice->dsp.alg_regions = NULL;
+		pDevice->dsp.alg_regions_size = 0;
+	}
 
 	pDevice->DevicePoweredOn = FALSE;
 	return status;
@@ -1400,6 +1456,7 @@ Status
 	if (fSpbResourceFound == FALSE)
 	{
 		status = STATUS_NOT_FOUND;
+		return status;
 	}
 
 	status = SpbTargetInitialize(FxDevice, &pDevice->I2CContext);
@@ -1510,7 +1567,7 @@ Status
 
 	status = StopCodec(pDevice);
 
-	return STATUS_SUCCESS;
+	return status;
 }
 
 NTSTATUS

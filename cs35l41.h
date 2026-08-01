@@ -82,6 +82,7 @@ EVT_WDF_DRIVER_UNLOAD Cs35l41DriverUnload;
 EVT_WDF_DRIVER_DEVICE_ADD Cs35l41EvtDeviceAdd;
 
 void udelay(ULONG usec);
+void msleep(ULONG msec);
 
 NTSTATUS cs35l41_reg_write(PCS35L41_CONTEXT pDevice, UINT32 reg, UINT32 data);
 NTSTATUS cs35l41_reg_update_bits(PCS35L41_CONTEXT pDevice, UINT32 reg, UINT32 mask, UINT32 val);

@@ -201,7 +201,7 @@ static UINT32 region_to_reg(struct cs_dsp_region const *mem, UINT32 offset)
 		return mem->base + (offset * 5);
 	default:
 		Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
-			"Unknown memory region type");
+			"Unknown memory region type\n");
 		return offset;
 	}
 }
@@ -344,7 +344,7 @@ static NTSTATUS cs_dsp_parse_coeff(const struct wmfw_region *region)
 	return status;
 }
 
-NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware)
+NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware, UINT32 file_size)
 {
 	NTSTATUS status = STATUS_SUCCESS;
 
@@ -395,8 +395,8 @@ NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware)
 	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 		"wmfw: timestamp %llu\n", footer->timestamp);
 
-	while (pos < WMFW_PROT_BUFFER_SIZE &&
-		sizeof(*region) < WMFW_PROT_BUFFER_SIZE - pos) {
+	while (pos < file_size &&
+		sizeof(*region) < file_size - pos) {
 
 		region = (void *)&(wmfw_firmware[pos]);
 		region_name = "Unknown";
@@ -454,11 +454,11 @@ NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware)
 			regions, region->len, offset,
 			region_name);
 
-		if (region->len > WMFW_PROT_BUFFER_SIZE - pos - sizeof(*region)) {
+		if (region->len > file_size - pos - sizeof(*region)) {
 			Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-				"wmfw.%d: %s region len %d bytes exceeds file length %zu\n",
+				"wmfw.%d: %s region len %d bytes exceeds file length %d\n",
 				regions, region_name,
-				region->len, WMFW_PROT_BUFFER_SIZE);
+				region->len, file_size);
 			status = STATUS_UNSUCCESSFUL;
 			goto end;
 		}
@@ -469,6 +469,13 @@ NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware)
 				region->len,
 				CS35L41_POOL_TAG
 			);
+			if (buf == NULL) {
+				Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+					"wmfw.%d: Failed to allocate %d bytes\n",
+					regions, region->len);
+				status = STATUS_NO_MEMORY;
+				goto end;
+			}
 			RtlCopyMemory(buf, region->data, region->len);
 
 			status = cs35l41_reg_bulk_write(pDevice, reg, buf, region->len);
@@ -486,11 +493,6 @@ NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware)
 		pos += region->len + sizeof(*region);
 		regions++;
 	}
-
-	if (pos > WMFW_PROT_BUFFER_SIZE)
-		Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
-			"wmfw.%d: %zu bytes at end of file\n",
-			regions, pos - WMFW_PROT_BUFFER_SIZE);
 
 end:
 	return status;
@@ -720,7 +722,7 @@ struct cs_dsp_alg_region *cs_dsp_find_alg_region(PCS35L41_CONTEXT pDevice, INT32
 	return NULL;
 }
 
-NTSTATUS cs_dsp_load_coeff(PCS35L41_CONTEXT pDevice, UINT8 *coeff_firmware)
+NTSTATUS cs_dsp_load_coeff(PCS35L41_CONTEXT pDevice, UINT8 *coeff_firmware, UINT32 file_size)
 {
 	NTSTATUS status = STATUS_SUCCESS;
 
@@ -761,11 +763,11 @@ NTSTATUS cs_dsp_load_coeff(PCS35L41_CONTEXT pDevice, UINT8 *coeff_firmware)
 
 	blocks = 0;
 
-	while (pos < COEF_PROT_BUFFER_SIZE &&
-	       sizeof(*blk) < COEF_PROT_BUFFER_SIZE - pos) {
+	while (pos < file_size &&
+	       sizeof(*blk) < file_size - pos) {
 		blk = (void *)(&coeff_firmware[pos]);
 
-		type = blk->type;
+		type = _byteswap_ushort(blk->type) >> 8;
 		offset = blk->offset;
 		version = blk->ver >> 8;
 
@@ -782,12 +784,12 @@ NTSTATUS cs_dsp_load_coeff(PCS35L41_CONTEXT pDevice, UINT8 *coeff_firmware)
 		reg = 0;
 		region_name = "Unknown";
 		switch (type) {
-		case (WMFW_NAME_TEXT << 8):
+		case WMFW_NAME_TEXT:
 			break;
-		case (WMFW_INFO_TEXT << 8):
-		case (WMFW_METADATA << 8):
+		case WMFW_INFO_TEXT:
+		case WMFW_METADATA:
 			break;
-		case (WMFW_ABSOLUTE << 8):
+		case WMFW_ABSOLUTE:
 			if (blk->id == pDevice->dsp.fw_id &&
 			    offset == 0) {
 				region_name = "global coefficients";
@@ -856,11 +858,11 @@ NTSTATUS cs_dsp_load_coeff(PCS35L41_CONTEXT pDevice, UINT8 *coeff_firmware)
 		}
 
 		if (reg) {
-			if (blk->len > COEF_PROT_BUFFER_SIZE - pos - sizeof(*blk)) {
+			if (blk->len > file_size - pos - sizeof(*blk)) {
 				Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-					"coef.%d: %s region len %d bytes exceeds file length %zu\n",
+					"coef.%d: %s region len %d bytes exceeds file length %d\n",
 					blocks, region_name, blk->len,
-					COEF_PROT_BUFFER_SIZE);
+					file_size);
 				status = STATUS_UNSUCCESSFUL;
 				goto end;
 			}
@@ -895,23 +897,18 @@ NTSTATUS cs_dsp_load_coeff(PCS35L41_CONTEXT pDevice, UINT8 *coeff_firmware)
 		blocks++;
 	}
 
-	if (pos > COEF_PROT_BUFFER_SIZE)
-		Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
-			"coef.%d: %zu bytes at end of file\n",
-			blocks, pos - COEF_PROT_BUFFER_SIZE);
-
 end:
 	return status;
 }
 
-NTSTATUS cs_dsp_power_up(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware, UINT8 *coeff_firmware)
+NTSTATUS cs_dsp_power_up(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware, UINT32 wmfw_size, UINT8 *coeff_firmware, UINT32 coeff_size)
 {
 	NTSTATUS status = STATUS_SUCCESS;
 
 	struct cs_dsp *dsp;
 	dsp = &pDevice->dsp;
 
-	status = cs_dsp_load(pDevice, wmfw_firmware);
+	status = cs_dsp_load(pDevice, wmfw_firmware, wmfw_size);
 	if (!NT_SUCCESS(status))
 		return status;
 
@@ -919,7 +916,7 @@ NTSTATUS cs_dsp_power_up(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware, UINT8 *
 	if (!NT_SUCCESS(status))
 		return status;
 
-	status = cs_dsp_load_coeff(pDevice, coeff_firmware);
+	status = cs_dsp_load_coeff(pDevice, coeff_firmware, coeff_size);
 	if (!NT_SUCCESS(status))
 		return status;
 
@@ -934,6 +931,8 @@ NTSTATUS wm_adsp_power_up(PCS35L41_CONTEXT pDevice)
 
 	UINT8 *wmfw_firmware = NULL;
 	UINT8 *coeff_firmware = NULL;
+	ULONG wmfw_bytes_read = 0;
+	ULONG coeff_bytes_read = 0;
 
 	DECLARE_UNICODE_STRING_SIZE(wmfwPath, 256 * sizeof(WCHAR));
 	DECLARE_UNICODE_STRING_SIZE(wmfwFullPath, 256 * sizeof(WCHAR));
@@ -981,7 +980,8 @@ NTSTATUS wm_adsp_power_up(PCS35L41_CONTEXT pDevice)
             ReadRegistryString(pDevice, L"COEFPath3", &coefPath);
             break;
         default:
-            return STATUS_INVALID_PARAMETER;
+            status = STATUS_INVALID_PARAMETER;
+            goto end;
     }
 	if (!NT_SUCCESS(status))
     {
@@ -996,14 +996,14 @@ NTSTATUS wm_adsp_power_up(PCS35L41_CONTEXT pDevice)
 	RtlAppendUnicodeToString(&coefFullPath, L"\\DosDevices\\");
 	RtlUnicodeStringCat(&coefFullPath, &coefPath);
 
-	status = CopyFileToBuffer(wmfwFullPath, wmfw_firmware, WMFW_PROT_BUFFER_SIZE);
+	status = CopyFileToBuffer(wmfwFullPath, wmfw_firmware, WMFW_PROT_BUFFER_SIZE, &wmfw_bytes_read);
 	if (!NT_SUCCESS(status))
     {
         Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 			"Failed to get wmfw file: 0x%x\n", status);
 		goto end;
     }
-	status = CopyFileToBuffer(coefFullPath, coeff_firmware, COEF_PROT_BUFFER_SIZE);
+	status = CopyFileToBuffer(coefFullPath, coeff_firmware, COEF_PROT_BUFFER_SIZE, &coeff_bytes_read);
 	if (!NT_SUCCESS(status))
     {
         Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
@@ -1011,7 +1011,7 @@ NTSTATUS wm_adsp_power_up(PCS35L41_CONTEXT pDevice)
 		goto end;
     }
 
-	status = cs_dsp_power_up(pDevice, wmfw_firmware, coeff_firmware);
+	status = cs_dsp_power_up(pDevice, wmfw_firmware, wmfw_bytes_read, coeff_firmware, coeff_bytes_read);
 	if (!NT_SUCCESS(status))
     {
         Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
@@ -1071,7 +1071,7 @@ static NTSTATUS cs_dsp_halo_start_core(PCS35L41_CONTEXT pDevice)
 				  HALO_CORE_RESET, 0);
 }
 
-static VOID cs_dsp_halo_stop_core(PCS35L41_CONTEXT pDevice)
+VOID cs_dsp_halo_stop_core(PCS35L41_CONTEXT pDevice)
 {
 	cs35l41_reg_update_bits(pDevice, CS35L41_DSP1_CTRL_BASE + HALO_CCM_CORE_CONTROL,
 			   HALO_CORE_EN, 0);
@@ -1083,48 +1083,55 @@ static VOID cs_dsp_halo_stop_core(PCS35L41_CONTEXT pDevice)
 
 #pragma warning(disable:4047)
 #pragma warning(disable:4024)
+static const INT32 cs35l41_settings_br[] = { 40,4,768,1236,0,0,0,9,8,0,37,0,51,4984939,0,55,134974,56,189791,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,136,189751,1635995354 };
+static const INT32 cs35l41_settings_tr[] = { 31,4,768,1236,0,0,0,5,8,0,37,0,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,493339961 };
+static const INT32 cs35l41_settings_bl[] = { 40,4,768,1236,0,0,0,9,8,0,37,0,51,4984939,0,55,141033,56,194648,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,136,194596,-26013209 };
+static const INT32 cs35l41_settings_tl[] = { 31,4,768,1236,0,0,0,5,8,0,37,0,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,493339961 };
+
 NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 {
 	NTSTATUS status = STATUS_SUCCESS;
-
 	UINT32 st_ctl = 0;
 	BOOLEAN fw_running = FALSE;
+	const INT32 *settings = cs35l41_settings_br;
+	UINT32 settings_size = sizeof(cs35l41_settings_br);
+	UINT32 cal_r = 9883, cal_checksum = 9884;
 
-	INT32 settingsBR[] = { 40,4,768,1236,0,0,0,9,8,0,37,0,51,4984939,0,55,134974,56,189791,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,136,189751,1635995354 };
-	INT32 settingsTR[] = { 31,4,768,1236,0,0,0,5,8,0,37,0,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,493339961 };
-	INT32 settingsBL[] = { 40,4,768,1236,0,0,0,9,8,0,37,0,51,4984939,0,55,141033,56,194648,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,136,194596,-26013209 };
-	INT32 settingsTL[] = { 31,4,768,1236,0,0,0,5,8,0,37,0,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,493339961 };
-
-	/* In Halo DSP, values are 24-bit */
-	cs35l41_reg_write(pDevice, CAL_AMBIENT, 30);
-	
 	switch (pDevice->UID) {
-        case 0: //BOTTOM RIGHT
-            cs35l41_reg_write(pDevice, CAL_R, 9883);
-			cs35l41_reg_write(pDevice, CAL_CHECKSUM, 9884);
-			cs35l41_reg_bulk_write(pDevice, CSPL_UPDATE_PARAMS_CONFIG, &settingsBR, sizeof(settingsBR));
-            break;
-        case 1: //TOP RIGHT
-            cs35l41_reg_write(pDevice, CAL_R, 9546);
-			cs35l41_reg_write(pDevice, CAL_CHECKSUM, 9547);
-			//cs35l41_reg_write(pDevice, CH_BAL, 0x400000);
-			cs35l41_reg_bulk_write(pDevice, CSPL_UPDATE_PARAMS_CONFIG, &settingsTR, sizeof(settingsTR));
-            break;
-        case 2: //BOTTOM LEFT
-            cs35l41_reg_write(pDevice, CAL_R, 9913);
-			cs35l41_reg_write(pDevice, CAL_CHECKSUM, 9914);
-			cs35l41_reg_bulk_write(pDevice, CSPL_UPDATE_PARAMS_CONFIG, &settingsBL, sizeof(settingsBL));
-            break;
-        case 3: //TOP LEFT
-            cs35l41_reg_write(pDevice, CAL_R, 9438);
-			cs35l41_reg_write(pDevice, CAL_CHECKSUM, 9439);
-			//cs35l41_reg_write(pDevice, CH_BAL, 0x400000);
-			cs35l41_reg_bulk_write(pDevice, CSPL_UPDATE_PARAMS_CONFIG, &settingsTL, sizeof(settingsTL));
-            break;
-        default:
-            cs35l41_reg_write(pDevice, CAL_R, 8392);
-			cs35l41_reg_write(pDevice, CAL_CHECKSUM, 8393);
-    }
+	case 0: /* BOTTOM RIGHT */
+		settings = cs35l41_settings_br;
+		settings_size = sizeof(cs35l41_settings_br);
+		cal_r = 9883;
+		cal_checksum = 9884;
+		break;
+	case 1: /* TOP RIGHT */
+		settings = cs35l41_settings_tr;
+		settings_size = sizeof(cs35l41_settings_tr);
+		cal_r = 9546;
+		cal_checksum = 9547;
+		break;
+	case 2: /* BOTTOM LEFT */
+		settings = cs35l41_settings_bl;
+		settings_size = sizeof(cs35l41_settings_bl);
+		cal_r = 9913;
+		cal_checksum = 9914;
+		break;
+	case 3: /* TOP LEFT */
+		settings = cs35l41_settings_tl;
+		settings_size = sizeof(cs35l41_settings_tl);
+		cal_r = 9438;
+		cal_checksum = 9439;
+		break;
+	default:
+		cal_r = 8392;
+		cal_checksum = 8393;
+		break;
+	}
+
+	cs35l41_reg_write(pDevice, CAL_AMBIENT, 30);
+	cs35l41_reg_write(pDevice, CAL_R, cal_r);
+	cs35l41_reg_write(pDevice, CAL_CHECKSUM, cal_checksum);
+	cs35l41_reg_bulk_write(pDevice, CSPL_UPDATE_PARAMS_CONFIG, (UINT8*)settings, settings_size);
 	cs35l41_reg_write(pDevice, CAL_STATUS, 1);
 
 	cs35l41_reg_write(pDevice, CSPL_COMMAND, CSPL_CMD_UPDATE_PARAM);
@@ -1185,8 +1192,11 @@ NTSTATUS cs35l41_dsp_run(PCS35L41_CONTEXT pDevice) {
     }
 
     status = cs_dsp_halo_start_core(pDevice);
-    if (!NT_SUCCESS(status))
+    if (!NT_SUCCESS(status)) {
+        Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+            "cs_dsp_halo_start_core failed: 0x%x\n", status);
         goto err;
+    }
 
     pDevice->dsp.running = TRUE;
 

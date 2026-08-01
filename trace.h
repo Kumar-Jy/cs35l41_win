@@ -3,8 +3,6 @@
 #ifndef _TRACE_H_
 #define _TRACE_H_
 
-extern "C"
-{
 	//
 	// Tracing Definitions:
 	//
@@ -20,12 +18,11 @@ extern "C"
         WPP_DEFINE_BIT(TRACE_FLAG_SPBAPI)           \
         WPP_DEFINE_BIT(TRACE_FLAG_OTHER)            \
         )
-}
 
 #define WPP_LEVEL_FLAGS_LOGGER(level,flags) WPP_LEVEL_LOGGER(flags)
 #define WPP_LEVEL_FLAGS_ENABLED(level, flags) (WPP_LEVEL_ENABLED(flags) && WPP_CONTROL(WPP_BIT_ ## flags).Level >= level)
 
-#define Trace CyapaPrint
+#define Trace Cs35l41Print
 #define FuncEntry 
 #define FuncExit 
 #define WPP_INIT_TRACING
@@ -40,4 +37,4 @@ extern "C"
 // USEPREFIX(FuncExit, "%!STDPREFIX! [%!FUNC!] <--");
 // end_wpp
 
-#endif _TRACE_H_
+#endif /* _TRACE_H_ */

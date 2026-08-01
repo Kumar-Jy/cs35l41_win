@@ -719,6 +719,7 @@
 #define CS35L41_REVID_B2		0xB2
 
 #define CS35L41_HALO_CORE_RESET		0x00000200
+#define CS35L41_SOFTWARE_RESET_VALUE	0x5A000000
 
 #define CS35L41_FS1_WINDOW_MASK		0x000007FF
 #define CS35L41_FS2_WINDOW_MASK		0x00FFF800
@@ -807,7 +808,7 @@ struct cs35l41_otp_map_element_t {
 struct cs35l41_pll_sysclk_config {
 	int freq;
 	int clk_cfg;
-} pll_sysclk_config;
+};
 
 static const struct cs35l41_pll_sysclk_config cs35l41_pll_sysclk[] = {
 	{ 32768,	0x00 },
@@ -880,6 +881,8 @@ enum cs35l41_cspl_mbox_status {
 	CSPL_MBOX_STS_RUNNING = 0,
 	CSPL_MBOX_STS_PAUSED = 1,
 	CSPL_MBOX_STS_RDY_FOR_REINIT = 2,
+	CSPL_MBOX_STS_ERROR = 0xFFFFFFFF,
+	CSPL_MBOX_STS_ERROR2 = 0x00FFFFFF,
 };
 
 enum cs35l41_cspl_mbox_cmd {
@@ -894,22 +897,12 @@ enum cs35l41_cspl_mbox_cmd {
 	CSPL_MBOX_CMD_INVALID_SEQUENCE = -2,
 };
 
-//Copy pasted linux GENMASK
+//GENMASK
 
-#define __AC(X,Y)	(X##Y)
-#define _AC(X,Y)	__AC(X,Y)
-#define _AT(T,X)	((T)(X))
+#define GENMASK(h, l) \
+	(((~0U) << (l)) & (~0U >> (31 - (h))))
 
-#define _UL(x)		(_AC(x, UL))
-
-#define UL(x)		(_UL(x))
-
-#define BITS_PER_LONG sizeof(long)*8
-
-#define __GENMASK(h, l) \
-	(((~UL(0)) - (UL(1) << (l)) + 1) & \
-	 (~UL(0) >> (BITS_PER_LONG - 1 - (h))))
-#define GENMASK(h, l) __GENMASK(h, l)
+#define BIT(x) (1U << (x))
 
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 

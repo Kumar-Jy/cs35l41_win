@@ -139,6 +139,49 @@ end:
 	return status;
 }
 
+_IRQL_requires_(PASSIVE_LEVEL)
+static NTSTATUS LoadSettingsTxt(UNICODE_STRING filePath, PCS35L41_CONTEXT pDevice)
+{
+	NTSTATUS status;
+	UINT8 buf[512];
+	ULONG bytesRead = 0;
+
+	status = CopyFileToBuffer(filePath, buf, sizeof(buf) - 1, &bytesRead);
+	if (!NT_SUCCESS(status)) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"LoadSettings: Failed to read file: 0x%x\n", status);
+		return status;
+	}
+
+	buf[bytesRead] = '\0';
+	pDevice->settings_count = 0;
+
+	CHAR *p = (CHAR *)buf;
+	// val amount, val1, val2, .. , last val
+	while (*p && pDevice->settings_count < CS35L41_MAX_SETTINGS) {
+		while (*p == ' ' || *p == '\t') p++;
+		if (*p == '\0') break;
+		if (*p == ',' || *p == '\n' || *p == '\r') { p++; continue; }
+
+		BOOLEAN neg = FALSE;
+		if (*p == '-') { neg = TRUE; p++; }
+
+		UINT32 val = 0;
+		if (*p >= '0' && *p <= '9') {
+			while (*p >= '0' && *p <= '9') {
+				val = val * 10 + (*p - '0');
+				p++;
+			}
+			pDevice->settings[pDevice->settings_count++] = neg ? -(INT32)val : (INT32)val;
+		}
+	}
+
+	Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
+		"LoadSettings: Loaded %u values\n", pDevice->settings_count);
+
+	return STATUS_SUCCESS;
+}
+
 UINT32 parse_sizes(UINT32 pos, UINT8 *wmfw_firmware)
 {
 	const struct wmfw_adsp2_sizes *adsp2_sizes;
@@ -938,6 +981,8 @@ NTSTATUS wm_adsp_power_up(PCS35L41_CONTEXT pDevice)
 	DECLARE_UNICODE_STRING_SIZE(wmfwFullPath, 256 * sizeof(WCHAR));
 	DECLARE_UNICODE_STRING_SIZE(coefPath, 256 * sizeof(WCHAR));
 	DECLARE_UNICODE_STRING_SIZE(coefFullPath, 256 * sizeof(WCHAR));
+	DECLARE_UNICODE_STRING_SIZE(settingsPath, 256 * sizeof(WCHAR));
+	DECLARE_UNICODE_STRING_SIZE(settingsFullPath, 256 * sizeof(WCHAR));
 
 	wmfw_firmware = (UINT8 *)ExAllocatePoolWithTag(
         NonPagedPoolNx,
@@ -1019,6 +1064,35 @@ NTSTATUS wm_adsp_power_up(PCS35L41_CONTEXT pDevice)
 		goto end;
     }
 
+	pDevice->settings_count = 0;
+
+	{
+		NTSTATUS settings_status = STATUS_NOT_FOUND;
+		switch (pDevice->UID) {
+		case 0:
+			settings_status = ReadRegistryString(pDevice, L"SettingsPath0", &settingsPath);
+			break;
+		case 1:
+			settings_status = ReadRegistryString(pDevice, L"SettingsPath1", &settingsPath);
+			break;
+		case 2:
+			settings_status = ReadRegistryString(pDevice, L"SettingsPath2", &settingsPath);
+			break;
+		case 3:
+			settings_status = ReadRegistryString(pDevice, L"SettingsPath3", &settingsPath);
+			break;
+		}
+
+		if (NT_SUCCESS(settings_status) && settingsPath.Length > 0) {
+			RtlAppendUnicodeToString(&settingsFullPath, L"\\DosDevices\\");
+			RtlUnicodeStringCat(&settingsFullPath, &settingsPath);
+			LoadSettingsTxt(settingsFullPath, pDevice);
+		} else {
+			Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
+				"No SettingsPath%d in registry, using defaults\n", pDevice->UID);
+		}
+	}
+
 end:
     ExFreePoolWithTag((UINT8 *)wmfw_firmware, CS35L41_POOL_TAG);
     ExFreePoolWithTag((UINT8 *)coeff_firmware, CS35L41_POOL_TAG);
@@ -1083,42 +1157,27 @@ VOID cs_dsp_halo_stop_core(PCS35L41_CONTEXT pDevice)
 
 #pragma warning(disable:4047)
 #pragma warning(disable:4024)
-static const INT32 cs35l41_settings_br[] = { 40,4,768,1236,0,0,0,9,8,0,37,0,51,4984939,0,55,134974,56,189791,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,136,189751,1635995354 };
-static const INT32 cs35l41_settings_tr[] = { 31,4,768,1236,0,0,0,5,8,0,37,0,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,493339961 };
-static const INT32 cs35l41_settings_bl[] = { 40,4,768,1236,0,0,0,9,8,0,37,0,51,4984939,0,55,141033,56,194648,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,136,194596,-26013209 };
-static const INT32 cs35l41_settings_tl[] = { 31,4,768,1236,0,0,0,5,8,0,37,0,122,-8303914,8220424,8334092,-8334110,8334080,123,-8363346,8338690,8334092,-8344396,8354905,124,-8382595,8377037,8334092,-8323616,8313344,493339961 };
-
 NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 {
 	NTSTATUS status = STATUS_SUCCESS;
 	UINT32 st_ctl = 0;
 	BOOLEAN fw_running = FALSE;
-	const INT32 *settings = cs35l41_settings_br;
-	UINT32 settings_size = sizeof(cs35l41_settings_br);
 	UINT32 cal_r = 9883, cal_checksum = 9884;
 
 	switch (pDevice->UID) {
-	case 0: /* BOTTOM RIGHT */
-		settings = cs35l41_settings_br;
-		settings_size = sizeof(cs35l41_settings_br);
+	case 0:
 		cal_r = 9883;
 		cal_checksum = 9884;
 		break;
-	case 1: /* TOP RIGHT */
-		settings = cs35l41_settings_tr;
-		settings_size = sizeof(cs35l41_settings_tr);
+	case 1:
 		cal_r = 9546;
 		cal_checksum = 9547;
 		break;
-	case 2: /* BOTTOM LEFT */
-		settings = cs35l41_settings_bl;
-		settings_size = sizeof(cs35l41_settings_bl);
+	case 2:
 		cal_r = 9913;
 		cal_checksum = 9914;
 		break;
-	case 3: /* TOP LEFT */
-		settings = cs35l41_settings_tl;
-		settings_size = sizeof(cs35l41_settings_tl);
+	case 3:
 		cal_r = 9438;
 		cal_checksum = 9439;
 		break;
@@ -1131,7 +1190,17 @@ NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 	cs35l41_reg_write(pDevice, CAL_AMBIENT, 30);
 	cs35l41_reg_write(pDevice, CAL_R, cal_r);
 	cs35l41_reg_write(pDevice, CAL_CHECKSUM, cal_checksum);
-	cs35l41_reg_bulk_write(pDevice, CSPL_UPDATE_PARAMS_CONFIG, (UINT8*)settings, settings_size);
+
+	if (pDevice->settings_count > 0) {
+		cs35l41_reg_bulk_write(pDevice, CSPL_UPDATE_PARAMS_CONFIG,
+			(UINT8 *)pDevice->settings,
+			pDevice->settings_count * sizeof(INT32));
+	} else {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"No settings loaded for UID %d\n", pDevice->UID);
+		status = STATUS_UNSUCCESSFUL;
+		return status;
+	}
 	cs35l41_reg_write(pDevice, CAL_STATUS, 1);
 
 	cs35l41_reg_write(pDevice, CSPL_COMMAND, CSPL_CMD_UPDATE_PARAM);

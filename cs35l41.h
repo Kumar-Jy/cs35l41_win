@@ -26,6 +26,7 @@
 
 #define CS35L41_POOL_TAG            (ULONG) '5101'
 
+#define CS35L41_MAX_SETTINGS        64
 
 struct reg_sequence {
 	UINT32 reg;
@@ -64,6 +65,9 @@ typedef struct _CS35L41_CONTEXT
 	INT32 UID;
 
 	struct cs_dsp dsp;
+
+	INT32 settings[CS35L41_MAX_SETTINGS];
+	UINT32 settings_count;
 
 	BOOLEAN DevicePoweredOn;
 

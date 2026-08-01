@@ -419,7 +419,7 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 	UINT32* otp_mem;
 
 	otp_mem = ExAllocatePoolWithTag(
-		NonPagedPool,
+		NonPagedPoolNx,
 		sizeof(*otp_mem) * CS35L41_OTP_SIZE_WORDS,
 		CS35L41_POOL_TAG
 	);

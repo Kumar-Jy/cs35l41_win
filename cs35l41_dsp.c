@@ -5,7 +5,7 @@
 #define COEF_PROT_BUFFER_SIZE 0x14DC
 
 static ULONG Cs35l41DebugLevel = 100;
-static ULONG Cs35l41DebugCatagories = DBG_INIT || DBG_PNP || DBG_IOCTL;
+static ULONG Cs35l41DebugCatagories = DBG_INIT | DBG_PNP | DBG_IOCTL;
 
 static const struct cs_dsp_region cs35l41_dsp1_regions[] = {
 	{ .type = WMFW_HALO_PM_PACKED,	.base = CS35L41_DSP1_PMEM_0 },
@@ -55,7 +55,7 @@ NTSTATUS ReadRegistryString(PCS35L41_CONTEXT pDevice, PWSTR Name, UNICODE_STRING
     WDFKEY      hKey = NULL;
 
     UNICODE_STRING valueName;
-    WDFSTRING wdfString;
+    WDFSTRING wdfString = NULL;
 
 	status = WdfDeviceOpenRegistryKey(pDevice->FxDevice,
 		PLUGPLAY_REGKEY_DRIVER,
@@ -77,23 +77,26 @@ NTSTATUS ReadRegistryString(PCS35L41_CONTEXT pDevice, PWSTR Name, UNICODE_STRING
     {
         Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 			"Failed to to query string from registry: 0x%x\n", status);
-		return status;
+		goto exit;
     }
 
     WdfStringGetUnicodeString(wdfString, &valueName);
     RtlCopyUnicodeString(Value, &valueName);
 
+exit:
+	if (wdfString != NULL)
+		WdfObjectDelete(wdfString);
 	WdfRegistryClose(hKey);
 
 	return status;
 }
 
 _IRQL_requires_(PASSIVE_LEVEL)
-NTSTATUS CopyFileToBuffer(UNICODE_STRING FileDOSPath, UINT8* Buffer, ULONG Length)
+NTSTATUS CopyFileToBuffer(UNICODE_STRING FileDOSPath, UINT8* Buffer, ULONG Length, PULONG BytesRead)
 {
 	NTSTATUS status = STATUS_SUCCESS;
 
-	HANDLE handle;
+	HANDLE handle = NULL;
 	OBJECT_ATTRIBUTES objAttr;
 	IO_STATUS_BLOCK ioStatusBlock;
 	LARGE_INTEGER byteOffset;
@@ -125,6 +128,9 @@ NTSTATUS CopyFileToBuffer(UNICODE_STRING FileDOSPath, UINT8* Buffer, ULONG Lengt
 			"CopyFileToBuffer: Failed to copy file to buffer 0x%x\n", status);
 		goto end;
 	}
+
+	if (BytesRead != NULL)
+		*BytesRead = (ULONG)ioStatusBlock.Information;
 
 end:
 	if (handle != NULL)
@@ -457,7 +463,7 @@ NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware)
 
 		if (reg) {
 			buf = ExAllocatePoolWithTag(
-				NonPagedPool,
+				NonPagedPoolNx,
 				region->len,
 				CS35L41_POOL_TAG
 			);
@@ -516,19 +522,23 @@ static NTSTATUS cs_dsp_create_region(struct cs_dsp *dsp,
 
 	if (dsp->alg_regions == NULL && dsp->alg_regions_size == 0) {
 		dsp->alg_regions = ExAllocatePoolWithTag(
-			NonPagedPool,
+			NonPagedPoolNx,
 			sizeof(struct cs_dsp_alg_region),
 			CS35L41_POOL_TAG
 		);
+		if (dsp->alg_regions == NULL)
+			return STATUS_NO_MEMORY;
 		RtlCopyMemory(dsp->alg_regions, &alg_region, sizeof(struct cs_dsp_alg_region));
 		dsp->alg_regions_size = sizeof(alg_region);
 	}
 	else {
 		struct cs_dsp_alg_region *new_alg_regions = ExAllocatePoolWithTag(
-			NonPagedPool,
+			NonPagedPoolNx,
 			dsp->alg_regions_size + sizeof(alg_region),
 			CS35L41_POOL_TAG
 		);
+		if (new_alg_regions == NULL)
+			return STATUS_NO_MEMORY;
 		RtlCopyMemory(new_alg_regions, dsp->alg_regions, dsp->alg_regions_size);
 		ExFreePoolWithTag(dsp->alg_regions, CS35L41_POOL_TAG);
 		RtlCopyMemory(new_alg_regions + (dsp->alg_regions_size / sizeof(struct cs_dsp_alg_region)), &alg_region, sizeof(struct cs_dsp_alg_region));
@@ -605,10 +615,16 @@ static VOID *cs_dsp_read_algs(PCS35L41_CONTEXT pDevice, size_t n_algs,
 	len *= sizeof(UINT32);
 
 	alg = ExAllocatePoolWithTag(
-		NonPagedPool,
+		NonPagedPoolNx,
 		len,
 		CS35L41_POOL_TAG
 	);
+
+	if (alg == NULL) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"Failed to allocate algorithm list (%d bytes)\n", len);
+		return NULL;
+	}
 
 	reg = region_to_reg(mem, pos);
 
@@ -846,10 +862,17 @@ NTSTATUS cs_dsp_load_coeff(PCS35L41_CONTEXT pDevice, UINT8 *coeff_firmware)
 			}
 
 			buf = ExAllocatePoolWithTag(
-				NonPagedPool,
+				NonPagedPoolNx,
 				blk->len,
 				CS35L41_POOL_TAG
 			);
+			if (buf == NULL) {
+				Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+					"coef.%d: Failed to allocate %d bytes\n",
+					blocks, blk->len);
+				status = STATUS_NO_MEMORY;
+				goto end;
+			}
 			RtlCopyMemory(buf, blk->data, blk->len);
 
 			Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
@@ -914,16 +937,23 @@ NTSTATUS wm_adsp_power_up(PCS35L41_CONTEXT pDevice)
 	DECLARE_UNICODE_STRING_SIZE(coefFullPath, 256 * sizeof(WCHAR));
 
 	wmfw_firmware = (UINT8 *)ExAllocatePoolWithTag(
-        NonPagedPool,
+        NonPagedPoolNx,
         WMFW_PROT_BUFFER_SIZE,
         CS35L41_POOL_TAG
     );
 
 	coeff_firmware = (UINT8 *)ExAllocatePoolWithTag(
-        NonPagedPool,
+        NonPagedPoolNx,
         COEF_PROT_BUFFER_SIZE,
         CS35L41_POOL_TAG
     );
+
+	if (wmfw_firmware == NULL || coeff_firmware == NULL) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"Failed to allocate firmware buffers\n");
+		status = STATUS_NO_MEMORY;
+		goto end;
+	}
 
 	status = ReadRegistryString(pDevice, L"WMFWPath", &wmfwPath);
 	if (!NT_SUCCESS(status))

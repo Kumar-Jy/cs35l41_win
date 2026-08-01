@@ -24,7 +24,7 @@ Revision History:
 #include <spb.h>
 
 static ULONG Cs35l41DebugLevel = 100;
-static ULONG Cs35l41DebugCatagories = DBG_INIT || DBG_PNP || DBG_IOCTL;
+static ULONG Cs35l41DebugCatagories = DBG_INIT | DBG_PNP | DBG_IOCTL;
 
 NTSTATUS
 SpbDoWriteDataSynchronously(
@@ -65,7 +65,7 @@ NTSTATUS Status indicating success or failure
 	{
 		status = WdfMemoryCreate(
 			WDF_NO_OBJECT_ATTRIBUTES,
-			NonPagedPool,
+			NonPagedPoolNx,
 			CS35L41_POOL_TAG,
 			length,
 			&memory,
@@ -208,7 +208,7 @@ NTSTATUS Status indicating success or failure
 	{
 		status = WdfMemoryCreate(
 			WDF_NO_OBJECT_ATTRIBUTES,
-			NonPagedPool,
+			NonPagedPoolNx,
 			CS35L41_POOL_TAG,
 			length,
 			&memory,
@@ -624,7 +624,7 @@ NTSTATUS Status indicating success or failure
 	{
 		status = WdfMemoryCreate(
 			WDF_NO_OBJECT_ATTRIBUTES,
-			NonPagedPool,
+			NonPagedPoolNx,
 			CS35L41_POOL_TAG,
 			Length,
 			&memory,
@@ -834,7 +834,7 @@ NTSTATUS Status indicating success or failure
 	//
 	status = WdfMemoryCreate(
 		WDF_NO_OBJECT_ATTRIBUTES,
-		NonPagedPool,
+		NonPagedPoolNx,
 		CS35L41_POOL_TAG,
 		DEFAULT_SPB_BUFFER_SIZE,
 		&SpbContext->WriteMemory,
@@ -852,7 +852,7 @@ NTSTATUS Status indicating success or failure
 
 	status = WdfMemoryCreate(
 		WDF_NO_OBJECT_ATTRIBUTES,
-		NonPagedPool,
+		NonPagedPoolNx,
 		CS35L41_POOL_TAG,
 		DEFAULT_SPB_BUFFER_SIZE,
 		&SpbContext->ReadMemory,

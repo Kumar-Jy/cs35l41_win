@@ -440,6 +440,8 @@ NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware)
 			region_name = cs_dsp_mem_region_name(type);
 			reg = region_to_reg(mem, offset);
 			break;
+		case 0x0:
+			break;
 		default:
 			Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
 				    "wmfw.%d: Unknown region type %x at %d(%x)\n",
@@ -844,6 +846,8 @@ NTSTATUS cs_dsp_load_coeff(PCS35L41_CONTEXT pDevice, UINT8 *coeff_firmware)
 			}
 			break;
 
+		case 0x0:
+			break;
 		default:
 			Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 				"coef.%d: Unknown region type %x at %d\n",

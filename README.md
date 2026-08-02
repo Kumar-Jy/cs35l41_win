@@ -2,7 +2,9 @@
 
 This driver only works with cs35l41 codecs found in Xiaomi Pad 5 and POCO F3.
 
-# Bugs
+Uses [OrientationMonitor](https://github.com/remtrik/OrientationMonitor) for orientation based Right/Left channel switch. This isn't a hard dependency.
+
+## Bugs
 
 CS35L41_AMP_GAIN_CTRL and CS35L41_AMP_DIG_VOL_CTRL has no effect when DSP firmware is loaded or active (works in linux)
 

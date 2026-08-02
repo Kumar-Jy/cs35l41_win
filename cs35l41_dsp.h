@@ -120,20 +120,6 @@ enum cs35l41_cspl_st {
 	CSPL_ST_DIAGNOSING		= 6,
 };
 
-/* 0x400a4 FIRMWARE_HALO_CSPL */
-#define HALO_STATE							0x02800780
-
-/* 0xcd CSPL */
-#define CSPL_COMMAND						0x02800254
-#define CSPL_STATE							0x02800258
-#define CAL_R								0x02800268
-#define CAL_AMBIENT							0x0280026c
-#define CAL_STATUS							0x02800270
-#define	CAL_CHECKSUM						0x02800274
-#define CAL_R_SELECTED						0x02800278
-#define CH_BAL								0x02800374
-#define CSPL_UPDATE_PARAMS_CONFIG			0x03400038
-
 /* 0xf20b EVENT_LOGGER */
 
 #pragma pack(push, 1)

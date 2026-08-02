@@ -33,6 +33,28 @@ struct reg_sequence {
 	UINT32 def;
 };
 
+enum cs_dsp_coeff_id {
+	CSPL_COEFF_CSPL_COMMAND = 0,
+	CSPL_COEFF_CSPL_STATE,
+	CSPL_COEFF_CAL_R,
+	CSPL_COEFF_CAL_AMBIENT,
+	CSPL_COEFF_CAL_STATUS,
+	CSPL_COEFF_CAL_CHECKSUM,
+	CSPL_COEFF_CSPL_UPDATE_PARAMS,
+	CSPL_COEFF_HALO_STATE,
+	CSPL_COEFF_COUNT
+};
+
+struct cs_dsp_coeff_offsets {
+	INT32 offset[CSPL_COEFF_COUNT];
+	INT32 type[CSPL_COEFF_COUNT];
+};
+
+struct cs_dsp_coeff_addrs {
+	UINT32 addr[CSPL_COEFF_COUNT];
+	BOOLEAN valid;
+};
+
 struct cs_dsp_alg_region {
 	UINT32 alg;
 	UINT32 ver;
@@ -50,6 +72,9 @@ struct cs_dsp {
 
 	BOOLEAN booted;
 	BOOLEAN running;
+
+	struct cs_dsp_coeff_offsets coeff_offsets;
+	struct cs_dsp_coeff_addrs coeff_addrs;
 };
 
 typedef struct _CS35L41_CONTEXT

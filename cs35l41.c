@@ -879,8 +879,8 @@ static NTSTATUS cs35l41_dsp_mbox_start(PCS35L41_CONTEXT pDevice)
 	UINT32 halo_state = 0xDEAD;
 	UINT32 cspl_state = 0xDEAD;
 
-	cs35l41_reg_read(pDevice, HALO_STATE, &halo_state);
-	cs35l41_reg_read(pDevice, CSPL_STATE, &cspl_state);
+	cs35l41_reg_read(pDevice, pDevice->dsp.coeff_addrs.addr[CSPL_COEFF_HALO_STATE], &halo_state);
+	cs35l41_reg_read(pDevice, pDevice->dsp.coeff_addrs.addr[CSPL_COEFF_CSPL_STATE], &cspl_state);
 	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 		"mbox_start entry: HALO_STATE=0x%08x CSPL_STATE=0x%08x\n",
 		halo_state, cspl_state);

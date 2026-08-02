@@ -15,6 +15,24 @@ static const struct cs_dsp_region cs35l41_dsp1_regions[] = {
 	{. type = WMFW_ADSP2_YM,	.base = CS35L41_DSP1_YMEM_UNPACK24_0},
 };
 
+struct cs_dsp_coeff_lookup {
+	const char *name;
+	INT32 name_len;
+	INT32 alg_id;
+	INT32 coeff_id;
+};
+
+static const struct cs_dsp_coeff_lookup cs_dsp_coeff_table[] = {
+	{ "CSPL_COMMAND",            12, 0xcd,    CSPL_COEFF_CSPL_COMMAND },
+	{ "CSPL_STATE",              10, 0xcd,    CSPL_COEFF_CSPL_STATE },
+	{ "CAL_R",                    5, 0xcd,    CSPL_COEFF_CAL_R },
+	{ "CAL_AMBIENT",             11, 0xcd,    CSPL_COEFF_CAL_AMBIENT },
+	{ "CAL_STATUS",              10, 0xcd,    CSPL_COEFF_CAL_STATUS },
+	{ "CAL_CHECKSUM",            12, 0xcd,    CSPL_COEFF_CAL_CHECKSUM },
+	{ "CSPL_UPDATE_PARAMS_CONFIG", 25, 0xcd,  CSPL_COEFF_CSPL_UPDATE_PARAMS },
+	{ "HALO_STATE",              10, 0x400a4, CSPL_COEFF_HALO_STATE },
+};
+
 static const struct reg_sequence cs35l41_fs_errata_patch[] = {
 	{ CS35L41_DSP1_RX1_RATE,	0x00000001 },
 	{ CS35L41_DSP1_RX2_RATE,	0x00000001 },
@@ -346,7 +364,7 @@ static inline void cs_dsp_coeff_parse_coeff(const UINT8 **data,
 		"\tALSA control len: %#x\n", blk->len);
 }
 
-static NTSTATUS cs_dsp_parse_coeff(const struct wmfw_region *region)
+static NTSTATUS cs_dsp_parse_coeff(PCS35L41_CONTEXT pDevice, const struct wmfw_region *region)
 {
 	NTSTATUS status = STATUS_SUCCESS;
 
@@ -378,6 +396,21 @@ static NTSTATUS cs_dsp_parse_coeff(const struct wmfw_region *region)
 				"Unknown control type: %d\n",
 				coeff_blk.ctl_type);
 			return STATUS_UNSUCCESSFUL;
+		}
+
+		/* Store offsets for coefficients by name */
+		for (INT32 j = 0; j < ARRAY_SIZE(cs_dsp_coeff_table); j++) {
+			const struct cs_dsp_coeff_lookup *lk = &cs_dsp_coeff_table[j];
+			if ((INT32)alg_blk.id == lk->alg_id &&
+			    coeff_blk.name_len == lk->name_len &&
+			    memcmp(coeff_blk.name, lk->name, lk->name_len) == 0) {
+				pDevice->dsp.coeff_offsets.offset[lk->coeff_id] = coeff_blk.offset;
+				pDevice->dsp.coeff_offsets.type[lk->coeff_id] = coeff_blk.mem_type;
+				Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
+					"cs_dsp_parse_coeff: %s offset=0x%x type=0x%x\n",
+					lk->name, coeff_blk.offset, coeff_blk.mem_type);
+				break;
+			}
 		}
 
 		alg_region.type = coeff_blk.mem_type;
@@ -438,6 +471,10 @@ NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware, UINT32 file
 	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 		"wmfw: timestamp %llu\n", footer->timestamp);
 
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"wmfw: header core=%d ver=%d len=%d rev=0x%x\n",
+		header->core, header->ver, header->len, header->rev);
+
 	while (pos < file_size &&
 		sizeof(*region) < file_size - pos) {
 
@@ -453,7 +490,7 @@ NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware, UINT32 file
 			break;
 		case WMFW_ALGORITHM_DATA:
 			region_name = "Algorithm";
-			status = cs_dsp_parse_coeff(region);
+			status = cs_dsp_parse_coeff(pDevice, region);
 			if (!NT_SUCCESS(status))
 				goto end;
 			break;
@@ -521,12 +558,14 @@ NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware, UINT32 file
 			}
 			RtlCopyMemory(buf, region->data, region->len);
 
+			Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+				"wmfw.%d: %s write %d bytes to 0x%x (off=0x%x)\n",
+				regions, region_name, region->len, reg, offset);
 			status = cs35l41_reg_bulk_write(pDevice, reg, buf, region->len);
 			if (!NT_SUCCESS(status)) {
 				Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-					"wmfw.%d: Failed to write %d bytes at %d in %s: %d\n",
-					regions, region->len, offset,
-					region_name, status);
+					"wmfw.%d: Failed to write %d bytes to 0x%x: 0x%x\n",
+					regions, region->len, reg, status);
 				ExFreePoolWithTag(buf, CS35L41_POOL_TAG);
 				goto end;
 			}
@@ -699,18 +738,36 @@ static NTSTATUS cs_setup_algs(PCS35L41_CONTEXT pDevice, struct cs_dsp *dsp)
 	INT32 i;
 
 	mem = cs_dsp_find_region(WMFW_ADSP2_XM);
-	if (!mem)
+	if (!mem) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs_setup_algs: No XM region found\n");
 		return STATUS_UNSUCCESSFUL;
+	}
 
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"cs_setup_algs: Reading halo_id from XM base 0x%x\n", mem->base);
 	status = cs35l41_reg_bulk_read(pDevice, mem->base, &halo_id,
 			      sizeof(halo_id));
 	if (!NT_SUCCESS(status)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-			"Failed to read algorithm info: %d\n", status);
+			"Failed to read algorithm info: 0x%x\n", status);
 		return status;
 	}
 
 	n_algs = _byteswap_ulong(halo_id.n_algs);
+
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"cs_setup_algs: fw_id=0x%x fw_ver=0x%x vendor=0x%x\n",
+		_byteswap_ulong(halo_id.fw.id),
+		_byteswap_ulong(halo_id.fw.ver),
+		_byteswap_ulong(halo_id.fw.vendor_id));
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"cs_setup_algs: xm_base=0x%x xm_size=0x%x ym_base=0x%x ym_size=0x%x n_algs=%d\n",
+		_byteswap_ulong(halo_id.xm_base),
+		_byteswap_ulong(halo_id.xm_size),
+		_byteswap_ulong(halo_id.ym_base),
+		_byteswap_ulong(halo_id.ym_size),
+		n_algs);
 
 	cs_dsp_parse_wmfw_v3_id_header(dsp, &halo_id.fw, n_algs);
 
@@ -724,16 +781,17 @@ static NTSTATUS cs_setup_algs(PCS35L41_CONTEXT pDevice, struct cs_dsp *dsp)
 	len = (UINT32)((sizeof(*halo_alg) * n_algs) / sizeof(UINT32));
 
 	halo_alg = cs_dsp_read_algs(pDevice, n_algs, mem, pos, len);
-	if (halo_alg == NULL)
+	if (halo_alg == NULL) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs_setup_algs: Failed to read algorithm list\n");
 		return STATUS_UNSUCCESSFUL;
+	}
 
 	for (i = 0; i < n_algs; i++) {
-		Cs35l41Print(DEBUG_LEVEL_VERBOSE, DBG_INIT,
-			"%d: ID %x v%d.%d.%d XM@%x YM@%x\n",
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs_setup_algs: alg[%d] ID=0x%x ver=0x%x XM_base=0x%x YM_base=0x%x\n",
 			i, _byteswap_ulong(halo_alg[i].alg.id),
-			(_byteswap_ulong(halo_alg[i].alg.ver) & 0xff0000) >> 16,
-			(_byteswap_ulong(halo_alg[i].alg.ver) & 0xff00) >> 8,
-			_byteswap_ulong(halo_alg[i].alg.ver) & 0xff,
+			_byteswap_ulong(halo_alg[i].alg.ver),
 			_byteswap_ulong(halo_alg[i].xm_base),
 			_byteswap_ulong(halo_alg[i].ym_base));
 
@@ -944,6 +1002,44 @@ end:
 	return status;
 }
 
+static NTSTATUS cs_dsp_resolve_coeff_addrs(PCS35L41_CONTEXT pDevice)
+{
+	struct cs_dsp_coeff_offsets *offs = &pDevice->dsp.coeff_offsets;
+	struct cs_dsp_coeff_addrs *addrs = &pDevice->dsp.coeff_addrs;
+	const struct cs_dsp_region *mem;
+	struct cs_dsp_alg_region *alg;
+
+	for (INT32 i = 0; i < CSPL_COEFF_COUNT; i++) {
+		if (offs->type[i] == 0)
+			continue;
+
+		alg = cs_dsp_find_alg_region(pDevice, offs->type[i], cs_dsp_coeff_table[i].alg_id);
+		mem = cs_dsp_find_region(offs->type[i]);
+		if (alg && mem) {
+			addrs->addr[i] = region_to_reg(mem, alg->base + offs->offset[i]);
+			Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
+				"cs_dsp_resolve: %s = 0x%x (base=0x%x, offset=0x%x)\n",
+				cs_dsp_coeff_table[i].name, addrs->addr[i], alg->base, offs->offset[i]);
+		}
+	}
+
+	addrs->valid = TRUE;
+	for (INT32 i = 0; i < CSPL_COEFF_COUNT; i++) {
+		if (addrs->addr[i] == 0) {
+			addrs->valid = FALSE;
+			break;
+		}
+	}
+
+	if (!addrs->valid) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs_dsp_resolve: Failed to resolve all coefficient addresses\n");
+		return STATUS_UNSUCCESSFUL;
+	}
+
+	return STATUS_SUCCESS;
+}
+
 NTSTATUS cs_dsp_power_up(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware, UINT32 wmfw_size, UINT8 *coeff_firmware, UINT32 coeff_size)
 {
 	NTSTATUS status = STATUS_SUCCESS;
@@ -951,19 +1047,48 @@ NTSTATUS cs_dsp_power_up(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware, UINT32 
 	struct cs_dsp *dsp;
 	dsp = &pDevice->dsp;
 
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"cs_dsp_power_up: loading WMFW (%d bytes) + COEF (%d bytes)\n",
+		wmfw_size, coeff_size);
+
 	status = cs_dsp_load(pDevice, wmfw_firmware, wmfw_size);
-	if (!NT_SUCCESS(status))
+	if (!NT_SUCCESS(status)) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs_dsp_power_up: cs_dsp_load failed 0x%x\n", status);
 		return status;
+	}
 
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"cs_dsp_power_up: setting up algorithms\n");
 	status = cs_setup_algs(pDevice, dsp);
-	if (!NT_SUCCESS(status))
+	if (!NT_SUCCESS(status)) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs_dsp_power_up: cs_setup_algs failed 0x%x\n", status);
 		return status;
+	}
 
-	status = cs_dsp_load_coeff(pDevice, coeff_firmware, coeff_size);
-	if (!NT_SUCCESS(status))
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"cs_dsp_power_up: resolving coefficient addresses\n");
+	status = cs_dsp_resolve_coeff_addrs(pDevice);
+	if (!NT_SUCCESS(status)) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs_dsp_power_up: cs_dsp_resolve_coeff_addrs failed 0x%x\n", status);
 		return status;
+	}
+
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"cs_dsp_power_up: loading coefficients\n");
+	status = cs_dsp_load_coeff(pDevice, coeff_firmware, coeff_size);
+	if (!NT_SUCCESS(status)) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs_dsp_power_up: cs_dsp_load_coeff failed 0x%x\n", status);
+		return status;
+	}
 
 	dsp->booted = TRUE;
+
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"cs_dsp_power_up: SUCCESS\n");
 
 	return status;
 }
@@ -1155,14 +1280,19 @@ VOID cs_dsp_halo_stop_core(PCS35L41_CONTEXT pDevice)
 			   HALO_CORE_SOFT_RESET_MASK, 1);
 }
 
-#pragma warning(disable:4047)
-#pragma warning(disable:4024)
 NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 {
 	NTSTATUS status = STATUS_SUCCESS;
 	UINT32 st_ctl = 0;
 	BOOLEAN fw_running = FALSE;
 	UINT32 cal_r = 9883, cal_checksum = 9884;
+	struct cs_dsp_coeff_addrs *addrs = &pDevice->dsp.coeff_addrs;
+
+	if (!addrs->valid) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs35l41_dsp_configure: coefficient addresses not resolved\n");
+		return STATUS_UNSUCCESSFUL;
+	}
 
 	switch (pDevice->UID) {
 	case 0:
@@ -1187,12 +1317,12 @@ NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 		break;
 	}
 
-	cs35l41_reg_write(pDevice, CAL_AMBIENT, 30);
-	cs35l41_reg_write(pDevice, CAL_R, cal_r);
-	cs35l41_reg_write(pDevice, CAL_CHECKSUM, cal_checksum);
+	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_AMBIENT], 30);
+	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_R], cal_r);
+	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_CHECKSUM], cal_checksum);
 
 	if (pDevice->settings_count > 0) {
-		cs35l41_reg_bulk_write(pDevice, CSPL_UPDATE_PARAMS_CONFIG,
+		cs35l41_reg_bulk_write(pDevice, addrs->addr[CSPL_COEFF_CSPL_UPDATE_PARAMS],
 			(UINT8 *)pDevice->settings,
 			pDevice->settings_count * sizeof(INT32));
 	} else {
@@ -1201,12 +1331,12 @@ NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 		status = STATUS_UNSUCCESSFUL;
 		return status;
 	}
-	cs35l41_reg_write(pDevice, CAL_STATUS, 1);
+	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_STATUS], 1);
 
-	cs35l41_reg_write(pDevice, CSPL_COMMAND, CSPL_CMD_UPDATE_PARAM);
+	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CSPL_COMMAND], CSPL_CMD_UPDATE_PARAM);
 
 	for (int i = 0; i < 5; i++) {
-		cs35l41_reg_read(pDevice, CSPL_STATE, &st_ctl);
+		cs35l41_reg_read(pDevice, addrs->addr[CSPL_COEFF_CSPL_STATE], &st_ctl);
 		if (st_ctl == CSPL_ST_RUNNING) {
 			Cs35l41Print(DEBUG_LEVEL_VERBOSE, DBG_INIT,
 				"CSPL STATE == RUNNING (%u attempt)\n", i);
@@ -1247,27 +1377,38 @@ NTSTATUS cs35l41_dsp_init(PCS35L41_CONTEXT pDevice) {
 
 NTSTATUS cs35l41_dsp_run(PCS35L41_CONTEXT pDevice) {
     NTSTATUS status = STATUS_SUCCESS;
+    UINT32 halo_state = 0xDEAD;
     
 	if (!pDevice->dsp.booted) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs35l41_dsp_run: DSP not booted\n");
 		status = STATUS_UNSUCCESSFUL;
 		goto err;
 	}
 
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"cs35l41_dsp_run: configuring MPU\n");
     status = cs_dsp_halo_configure_mpu(pDevice, 0xFFFFFFFF);
     if (!NT_SUCCESS(status)) {
         Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-            "Error configuring MPU: %d\n", status);
+            "cs35l41_dsp_run: MPU config failed 0x%x\n", status);
         goto err;
     }
 
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"cs35l41_dsp_run: starting core\n");
     status = cs_dsp_halo_start_core(pDevice);
     if (!NT_SUCCESS(status)) {
         Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-            "cs_dsp_halo_start_core failed: 0x%x\n", status);
+            "cs35l41_dsp_run: start_core failed 0x%x\n", status);
         goto err;
     }
 
     pDevice->dsp.running = TRUE;
+
+	cs35l41_reg_read(pDevice, pDevice->dsp.coeff_addrs.addr[CSPL_COEFF_HALO_STATE], &halo_state);
+	Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+		"cs35l41_dsp_run: HALO_STATE = 0x%x\n", halo_state);
 
 	return STATUS_SUCCESS;
 

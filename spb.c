@@ -23,9 +23,6 @@ Revision History:
 #include <reshub.h>
 #include <spb.h>
 
-static ULONG Cs35l41DebugLevel = 100;
-static ULONG Cs35l41DebugCatagories = DBG_INIT | DBG_PNP | DBG_IOCTL;
-
 NTSTATUS
 SpbDoWriteDataSynchronously(
 	IN SPB_CONTEXT* SpbContext,
@@ -565,128 +562,6 @@ SpbWriteRead(
 	}
 
 exit:
-
-	return status;
-}
-
-NTSTATUS
-SpbXferDataSynchronously(
-	_In_ SPB_CONTEXT* SpbContext,
-	_In_ PVOID SendData,
-	_In_ ULONG SendLength,
-	_In_reads_bytes_(Length) PVOID Data,
-	_In_ ULONG Length
-)
-/*++
-Routine Description:
-This helper routine abstracts creating and sending an I/O
-request (I2C Read) to the Spb I/O target.
-Arguments:
-SpbContext - Pointer to the current device context
-Address    - The I2C register address to read from
-Data       - A buffer to receive the data at at the above address
-Length     - The amount of data to be read from the above address
-Return Value:
-NTSTATUS Status indicating success or failure
---*/
-{
-	PUCHAR buffer;
-	WDFMEMORY memory;
-	WDF_MEMORY_DESCRIPTOR memoryDescriptor;
-	NTSTATUS status;
-	ULONG_PTR bytesRead;
-
-	WdfWaitLockAcquire(SpbContext->SpbLock, NULL);
-
-	memory = NULL;
-	status = STATUS_INVALID_PARAMETER;
-	bytesRead = 0;
-
-	//
-	// Xfer transactions start by writing an address pointer
-	//
-	status = SpbDoWriteDataSynchronously(
-		SpbContext,
-		SendData,
-		SendLength);
-
-	if (!NT_SUCCESS(status))
-	{
-		Cs35l41Print(
-			DEBUG_LEVEL_ERROR,
-			DBG_IOCTL,
-			"Error setting address pointer for Spb read - %!STATUS!",
-			status);
-		goto exit;
-	}
-
-	if (Length > DEFAULT_SPB_BUFFER_SIZE)
-	{
-		status = WdfMemoryCreate(
-			WDF_NO_OBJECT_ATTRIBUTES,
-			NonPagedPoolNx,
-			CS35L41_POOL_TAG,
-			Length,
-			&memory,
-			(PVOID*)&buffer);
-
-		if (!NT_SUCCESS(status))
-		{
-			Cs35l41Print(
-				DEBUG_LEVEL_ERROR,
-				DBG_IOCTL,
-				"Error allocating memory for Spb read - %!STATUS!",
-				status);
-			goto exit;
-		}
-
-		WDF_MEMORY_DESCRIPTOR_INIT_HANDLE(
-			&memoryDescriptor,
-			memory,
-			NULL);
-	}
-	else
-	{
-		buffer = (PUCHAR)WdfMemoryGetBuffer(SpbContext->ReadMemory, NULL);
-
-		WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(
-			&memoryDescriptor,
-			(PVOID)buffer,
-			Length);
-	}
-
-
-	status = WdfIoTargetSendReadSynchronously(
-		SpbContext->SpbIoTarget,
-		NULL,
-		&memoryDescriptor,
-		NULL,
-		NULL,
-		&bytesRead);
-
-	if (!NT_SUCCESS(status) ||
-		bytesRead != Length)
-	{
-		Cs35l41Print(
-			DEBUG_LEVEL_ERROR,
-			DBG_IOCTL,
-			"Error reading from Spb - %!STATUS!",
-			status);
-		goto exit;
-	}
-
-	//
-	// Copy back to the caller's buffer
-	//
-	RtlCopyMemory(Data, buffer, Length);
-
-exit:
-	if (NULL != memory)
-	{
-		WdfObjectDelete(memory);
-	}
-
-	WdfWaitLockRelease(SpbContext->SpbLock);
 
 	return status;
 }

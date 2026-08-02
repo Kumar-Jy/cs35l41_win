@@ -4,9 +4,6 @@
 #define WMFW_PROT_BUFFER_SIZE 0x85BC
 #define COEF_PROT_BUFFER_SIZE 0x14DC
 
-static ULONG Cs35l41DebugLevel = 100;
-static ULONG Cs35l41DebugCatagories = DBG_INIT | DBG_PNP | DBG_IOCTL;
-
 static const struct cs_dsp_region cs35l41_dsp1_regions[] = {
 	{ .type = WMFW_HALO_PM_PACKED,	.base = CS35L41_DSP1_PMEM_0 },
 	{ .type = WMFW_HALO_XM_PACKED,	.base = CS35L41_DSP1_XMEM_PACK_0 },

@@ -85,7 +85,7 @@ LoadOrderGroup = Base
 
 [Strings]
 SPSVCINST_ASSOCSERVICE= 0x00000002
-ManufacturerName   = "map220v"
+ManufacturerName   = "remtrik"
 DiskName           = "CS35L41 Installation Disk"
 cs35l41.DeviceDesc = "Cirrus Logic CS35L41 Codec" ; Cirrus Logic CS35L41 I2S Amplifier
 cs35l41.SVCDESC    = "CS35L41 Service"

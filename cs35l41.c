@@ -1,8 +1,10 @@
 #include "cs35l41.h"
 #include "cs35l41_dsp.h"
 
-static ULONG Cs35l41DebugLevel = 100;
-static ULONG Cs35l41DebugCatagories = DBG_INIT | DBG_PNP | DBG_IOCTL;
+static ORIENTATION_STATE g_OrientationState = ORIENTATION_PORTRAIT;
+
+PCS35L41_CONTEXT g_Devices[CS35L41_MAX_INSTANCES] = { 0 };
+ULONG g_DeviceCount = 0;
 
 static const struct cs35l41_otp_packed_element_t otp_map_1[] = {
 	/* addr         shift   size */
@@ -415,7 +417,7 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 {
 	const struct cs35l41_otp_map_element_t* otp_map_match;
 	const struct cs35l41_otp_packed_element_t* otp_map;
-	NTSTATUS ret;
+	NTSTATUS status;
 	UINT32 bit_offset, word_offset;
 	UINT32 bit_sum = 8;
 	UINT32 otp_val, otp_id_reg;
@@ -429,10 +431,10 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 	if (!otp_mem)
 		return STATUS_NO_MEMORY;
 
-	ret = cs35l41_reg_read(pDevice, CS35L41_OTPID, &otp_id_reg);
-	if (!NT_SUCCESS(ret)) {
+	status = cs35l41_reg_read(pDevice, CS35L41_OTPID, &otp_id_reg);
+	if (!NT_SUCCESS(status)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-			"Read OTP ID failed: %d\n", ret);
+			"Read OTP ID failed: %d\n", status);
 		goto exit;
 	}
 
@@ -441,14 +443,14 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 	if (!otp_map_match) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 			"OTP Map matching ID %d not found\n", otp_id_reg);
-		ret = STATUS_INVALID_PARAMETER;
+		status = STATUS_INVALID_PARAMETER;
 		goto exit;
 	}
 
-	ret = cs35l41_reg_bulk_read(pDevice, CS35L41_OTP_MEM0, otp_mem, CS35L41_OTP_SIZE_WORDS);
-	if (!NT_SUCCESS(ret)) {
+	status = cs35l41_reg_bulk_read(pDevice, CS35L41_OTP_MEM0, otp_mem, CS35L41_OTP_SIZE_WORDS);
+	if (!NT_SUCCESS(status)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-			"Read OTP Mem failed: %d\n", ret);
+			"Read OTP Mem failed: %d\n", status);
 		goto exit;
 	}
 
@@ -484,31 +486,31 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 		}
 
 		if (otp_map[i].reg != 0) {
-			ret = cs35l41_reg_update_bits(pDevice, otp_map[i].reg,
+			status = cs35l41_reg_update_bits(pDevice, otp_map[i].reg,
 				GENMASK(otp_map[i].shift + otp_map[i].size - 1,
 					otp_map[i].shift),
 				otp_val << otp_map[i].shift);
-			if (!NT_SUCCESS(ret)) {
+			if (!NT_SUCCESS(status)) {
 				Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-					"Write OTP val failed: %d\n", ret);
+					"Write OTP val failed: %d\n", status);
 				goto exit;
 			}
 		}
 	}
 
-	ret = STATUS_SUCCESS;
+	status = STATUS_SUCCESS;
 
 exit:
 	ExFreePoolWithTag((PVOID)otp_mem, CS35L41_POOL_TAG);
 
-	return ret;
+	return status;
 }
 
 static NTSTATUS cs35l41_boost_config(PCS35L41_CONTEXT pDevice, INT32 boost_ind,
 	INT32 boost_cap, INT32 boost_ipk)
 {
 	UINT8 bst_lbst_val, bst_cbst_range, bst_ipk_scaled;
-	NTSTATUS ret;
+	NTSTATUS status;
 
 	switch (boost_ind) {
 	case 1000:	/* 1.0 uH */
@@ -557,43 +559,43 @@ static NTSTATUS cs35l41_boost_config(PCS35L41_CONTEXT pDevice, INT32 boost_ind,
 		return STATUS_INVALID_PARAMETER;
 	}
 
-	ret = cs35l41_reg_update_bits(pDevice, CS35L41_BSTCVRT_COEFF,
+	status = cs35l41_reg_update_bits(pDevice, CS35L41_BSTCVRT_COEFF,
 		CS35L41_BST_K1_MASK | CS35L41_BST_K2_MASK,
 		cs35l41_bst_k1_table[bst_lbst_val][bst_cbst_range]
 		<< CS35L41_BST_K1_SHIFT |
 		cs35l41_bst_k2_table[bst_lbst_val][bst_cbst_range]
 		<< CS35L41_BST_K2_SHIFT);
-	if (!NT_SUCCESS(ret)) {
+	if (!NT_SUCCESS(status)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-			"Failed to write boost coefficients: %d\n", ret);
-		return ret;
+			"Failed to write boost coefficients: %d\n", status);
+		return status;
 	}
 
-	ret = cs35l41_reg_update_bits(pDevice, CS35L41_BSTCVRT_SLOPE_LBST,
+	status = cs35l41_reg_update_bits(pDevice, CS35L41_BSTCVRT_SLOPE_LBST,
 		CS35L41_BST_SLOPE_MASK | CS35L41_BST_LBST_VAL_MASK,
 		cs35l41_bst_slope_table[bst_lbst_val]
 		<< CS35L41_BST_SLOPE_SHIFT |
 		bst_lbst_val << CS35L41_BST_LBST_VAL_SHIFT);
-	if (!NT_SUCCESS(ret)) {
+	if (!NT_SUCCESS(status)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-			"Failed to write boost slope/inductor value: %d\n", ret);
-		return ret;
+			"Failed to write boost slope/inductor value: %d\n", status);
+		return status;
 	}
 
 	bst_ipk_scaled = (UINT8)((boost_ipk - 1600) / 50) + 0x10;
 
-	ret = cs35l41_reg_update_bits(pDevice, CS35L41_BSTCVRT_PEAK_CUR, CS35L41_BST_IPK_MASK,
+	status = cs35l41_reg_update_bits(pDevice, CS35L41_BSTCVRT_PEAK_CUR, CS35L41_BST_IPK_MASK,
 		bst_ipk_scaled << CS35L41_BST_IPK_SHIFT);
-	if (!NT_SUCCESS(ret)) {
+	if (!NT_SUCCESS(status)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-			"Failed to write boost inductor peak current: %d\n", ret);
-		return ret;
+			"Failed to write boost inductor peak current: %d\n", status);
+		return status;
 	}
 
-	ret = cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2, CS35L41_BST_EN_MASK,
+	status = cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2, CS35L41_BST_EN_MASK,
 		CS35L41_BST_EN_DEFAULT << CS35L41_BST_EN_SHIFT);
 
-	return ret;
+	return status;
 }
 
 void udelay(ULONG usec) {
@@ -740,31 +742,7 @@ static NTSTATUS cs35l41_pcm_hw_params(PCS35L41_CONTEXT pDevice)
 		CS35L41_ASP_RX_WL_MASK,
 		asp_wl << CS35L41_ASP_RX_WL_SHIFT);
 
-	//TODO: Add speaker orientation change
-	if (pDevice->UID == 0 || pDevice->UID == 2) {
-		cs35l41_reg_update_bits(pDevice,
-			CS35L41_SP_FRAME_RX_SLOT,
-			CS35L41_ASP_RX1_SLOT_MASK, 1
-			<< CS35L41_ASP_RX1_SLOT_SHIFT);
-		cs35l41_reg_update_bits(pDevice,
-			CS35L41_SP_FRAME_RX_SLOT,
-			CS35L41_ASP_RX2_SLOT_MASK, 0
-			<< CS35L41_ASP_RX2_SLOT_SHIFT);
-		Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
-			"Right Slot UID:%d\n", pDevice->UID);
-	}
-	else {
-		cs35l41_reg_update_bits(pDevice,
-			CS35L41_SP_FRAME_RX_SLOT,
-			CS35L41_ASP_RX1_SLOT_MASK, 0
-			<< CS35L41_ASP_RX1_SLOT_SHIFT);
-		cs35l41_reg_update_bits(pDevice,
-			CS35L41_SP_FRAME_RX_SLOT,
-			CS35L41_ASP_RX2_SLOT_MASK, 1
-			<< CS35L41_ASP_RX2_SLOT_SHIFT);
-		Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
-			"Left Slot UID:%d\n", pDevice->UID);
-	}
+	Cs35l41ApplyOrientation(pDevice);
 
 	cs35l41_reg_update_bits(pDevice, CS35L41_SP_FORMAT,
 		CS35L41_ASP_WIDTH_TX_MASK,
@@ -1229,10 +1207,10 @@ StartCodec(
 		cs35l41_reg_write(pDevice, CS35L41_IRQ2_DB3, 0x00000000);
 		cs35l41_reg_write(pDevice, CS35L41_DSP1_YM_ACCEL_PL0_PRI, 0x00000000);
 		cs35l41_reg_write(pDevice, CS35L41_DSP1_XM_ACCEL_PL0_PRI, 0x00000000);
-		cs35l41_reg_write(pDevice, CS35L41_PWR_CTRL2, 0x00000000);
-		cs35l41_reg_write(pDevice, CS35L41_AMP_GAIN_CTRL, 0x00000000);
-		cs35l41_reg_write(pDevice, CS35L41_ASP_TX3_SRC, 0x00000000);
-		cs35l41_reg_write(pDevice, CS35L41_ASP_TX4_SRC, 0x00000000);
+		cs35l41_reg_write(pDevice, CS35L41_PWR_CTRL2, 0x00000000); // apparently can't be changed after OTP so set it now
+		cs35l41_reg_write(pDevice, CS35L41_AMP_GAIN_CTRL, 0x00000000); // apparently can't be changed after OTP so set it now
+		cs35l41_reg_write(pDevice, CS35L41_ASP_TX3_SRC, 0x00000000); // apparently can't be changed after OTP so set it now
+		cs35l41_reg_write(pDevice, CS35L41_ASP_TX4_SRC, 0x00000000); // apparently can't be changed after OTP so set it now
 		break;
 	case CS35L41_REVID_B0:
 	case CS35L41_REVID_B2:
@@ -1242,10 +1220,10 @@ StartCodec(
 		cs35l41_reg_write(pDevice, CS35L41_BSTCVRT_DCM_CTRL, 0x00000051);
 		cs35l41_reg_write(pDevice, CS35L41_DSP1_YM_ACCEL_PL0_PRI, 0x00000000);
 		cs35l41_reg_write(pDevice, CS35L41_DSP1_XM_ACCEL_PL0_PRI, 0x00000000);
-		cs35l41_reg_write(pDevice, CS35L41_PWR_CTRL2, 0x00000000);
-		cs35l41_reg_write(pDevice, CS35L41_AMP_GAIN_CTRL, 0x00000000);
-		cs35l41_reg_write(pDevice, CS35L41_ASP_TX3_SRC, 0x00000000);
-		cs35l41_reg_write(pDevice, CS35L41_ASP_TX4_SRC, 0x00000000);
+		cs35l41_reg_write(pDevice, CS35L41_PWR_CTRL2, 0x00000000); // apparently can't be changed after OTP so set it now
+		cs35l41_reg_write(pDevice, CS35L41_AMP_GAIN_CTRL, 0x00000000); // apparently can't be changed after OTP so set it now
+		cs35l41_reg_write(pDevice, CS35L41_ASP_TX3_SRC, 0x00000000); // apparently can't be changed after OTP so set it now
+		cs35l41_reg_write(pDevice, CS35L41_ASP_TX4_SRC, 0x00000000); // apparently can't be changed after OTP so set it now
 		break;
 	}
 
@@ -1359,6 +1337,7 @@ StartCodec(
 		"Started! REV:%X UID:%d\n", reg_revid, pDevice->UID);
 
 	pDevice->DevicePoweredOn = TRUE;
+	pDevice->LastOrientation = (INT32)g_OrientationState;
 	return status;
 }
 
@@ -1589,6 +1568,98 @@ Status
 	return status;
 }
 
+VOID
+Cs35l41ApplyOrientation(PCS35L41_CONTEXT pDevice)
+{
+	static const INT32 slot_map[4][4] = {
+		// UID 0  UID 1  UID 2  UID 3
+		{   1,     1,     0,     0   },  // TL+BL=L, BR+TR=R
+		{   0,     0,     1,     1   },  // BR+TR=L, TL+BL=R
+		{   0,     1,     0,     1   },  // BL+BR=L, TL+TR=R
+		{   1,     0,     1,     0   },  // TL+TR=L, BR+BL=R
+	};
+
+	INT32 orientation = (INT32)g_OrientationState;
+	if (orientation < 0 || orientation > 3) orientation = 0;
+
+	INT32 rx1_slot = slot_map[orientation][pDevice->UID];
+
+	cs35l41_reg_update_bits(pDevice,
+		CS35L41_SP_FRAME_RX_SLOT,
+		CS35L41_ASP_RX1_SLOT_MASK,
+		rx1_slot << CS35L41_ASP_RX1_SLOT_SHIFT);
+	cs35l41_reg_update_bits(pDevice,
+		CS35L41_SP_FRAME_RX_SLOT,
+		CS35L41_ASP_RX2_SLOT_MASK,
+		(1 - rx1_slot) << CS35L41_ASP_RX2_SLOT_SHIFT);
+
+	Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
+		"Orientation:%d UID:%d RX1_SLOT:%d\n",
+		orientation, pDevice->UID, rx1_slot);
+}
+
+VOID
+Cs35l41EvtIoDeviceControl(
+	IN WDFQUEUE Queue,
+	IN WDFREQUEST Request,
+	IN size_t OutputBufferLength,
+	IN size_t InputBufferLength,
+	IN ULONG IoControlCode
+)
+{
+	WDFDEVICE device = WdfIoQueueGetDevice(Queue);
+	PCS35L41_CONTEXT devContext = GetDeviceContext(device);
+	NTSTATUS status = STATUS_SUCCESS;
+	size_t bytesReturned = 0;
+
+	UNREFERENCED_PARAMETER(OutputBufferLength);
+	UNREFERENCED_PARAMETER(InputBufferLength);
+
+	switch (IoControlCode)
+	{
+	case ORIENTATION_MONITOR_SERVICE:
+	{
+		OrientationState *pOrientation = NULL;
+
+		status = WdfRequestRetrieveInputBuffer(Request, sizeof(OrientationState),
+			(PVOID *)&pOrientation, NULL);
+
+		if (NT_SUCCESS(status) && pOrientation != NULL)
+		{
+			Cs35l41Print(DEBUG_LEVEL_INFO, DBG_IOCTL,
+				"Orientation change: %d -> %d, UID: %d\n",
+				g_OrientationState, pOrientation->Orientation_state, devContext->UID);
+
+			g_OrientationState = pOrientation->Orientation_state;
+
+			for (ULONG i = 0; i < g_DeviceCount; i++)
+			{
+				PCS35L41_CONTEXT pDev = g_Devices[i];
+				if (pDev != NULL && pDev->SetUID && pDev->DevicePoweredOn == TRUE)
+				{
+					Cs35l41ApplyOrientation(pDev);
+					pDev->LastOrientation = (INT32)g_OrientationState;
+				}
+			}
+		}
+		else
+		{
+			Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL,
+				"Failed to get input buffer, status: 0x%x\n", status);
+			status = STATUS_INVALID_PARAMETER;
+		}
+		break;
+	}
+	default:
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL,
+			"Invalid IOCTL 0x%08X\n", IoControlCode);
+		status = STATUS_INVALID_DEVICE_REQUEST;
+		break;
+	}
+
+	WdfRequestCompleteWithInformation(Request, status, bytesReturned);
+}
+
 NTSTATUS
 Cs35l41EvtDeviceAdd(
 	IN WDFDRIVER       Driver,
@@ -1659,6 +1730,43 @@ Cs35l41EvtDeviceAdd(
 		&interruptConfig,
 		WDF_NO_OBJECT_ATTRIBUTES,
 		&devContext->InterruptObject);
+
+	if (!NT_SUCCESS(status))
+	{
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_PNP,
+			"WdfInterruptCreate failed with status code 0x%x\n", status);
+		return status;
+	}
+
+	{
+		WDF_IO_QUEUE_CONFIG queueConfig;
+		WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchParallel);
+		queueConfig.EvtIoDeviceControl = Cs35l41EvtIoDeviceControl;
+
+		status = WdfIoQueueCreate(device, &queueConfig, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
+
+		if (!NT_SUCCESS(status))
+		{
+			Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_PNP,
+				"WdfIoQueueCreate failed with status code 0x%x\n", status);
+			return status;
+		}
+	}
+
+	status = WdfDeviceCreateDeviceInterface(device, &GUID_ORIENTATION_MONITOR_SERVICE, NULL);
+
+	if (!NT_SUCCESS(status))
+	{
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_PNP,
+			"WdfDeviceCreateDeviceInterface failed with status code 0x%x\n", status);
+		return status;
+	}
+
+	if (g_DeviceCount < CS35L41_MAX_INSTANCES)
+	{
+		g_Devices[g_DeviceCount] = devContext;
+		g_DeviceCount++;
+	}
 
 	return status;
 }

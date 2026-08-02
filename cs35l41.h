@@ -28,6 +28,24 @@
 
 #define CS35L41_MAX_SETTINGS        64
 
+#define CS35L41_MAX_INSTANCES       4
+
+DEFINE_GUID(GUID_ORIENTATION_MONITOR_SERVICE,
+	0x422bc88e, 0x1437, 0x44dd, 0x98, 0xa3, 0xb2, 0x48, 0x78, 0x14, 0x47, 0xb6);
+
+typedef enum {
+	ORIENTATION_PORTRAIT = 0,
+	ORIENTATION_PORTRAIT_REVERSED,
+	ORIENTATION_LANDSCAPE_270,
+	ORIENTATION_LANDSCAPE_90,
+} ORIENTATION_STATE;
+
+typedef struct {
+	ORIENTATION_STATE Orientation_state;
+} OrientationState;
+
+#define ORIENTATION_MONITOR_SERVICE CTL_CODE(0x1212, 0x122, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 struct reg_sequence {
 	UINT32 reg;
 	UINT32 def;
@@ -96,6 +114,7 @@ typedef struct _CS35L41_CONTEXT
 
 	BOOLEAN DevicePoweredOn;
 
+	INT32 LastOrientation;
 } CS35L41_CONTEXT, *PCS35L41_CONTEXT;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(CS35L41_CONTEXT, GetDeviceContext)
@@ -109,6 +128,13 @@ DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_UNLOAD Cs35l41DriverUnload;
 
 EVT_WDF_DRIVER_DEVICE_ADD Cs35l41EvtDeviceAdd;
+
+EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL Cs35l41EvtIoDeviceControl;
+
+VOID Cs35l41ApplyOrientation(PCS35L41_CONTEXT pDevice);
+
+extern PCS35L41_CONTEXT g_Devices[CS35L41_MAX_INSTANCES];
+extern ULONG g_DeviceCount;
 
 void udelay(ULONG usec);
 void msleep(ULONG msec);
@@ -131,12 +157,8 @@ NTSTATUS cs35l41_reg_bulk_read(_In_ PCS35L41_CONTEXT pDevice, UINT32 reg, UINT32
 #define DBG_PNP   2
 #define DBG_IOCTL 4
 
-#define Cs35l41Print(dbglevel, dbgcatagory, fmt, ...) {          \
-    if (Cs35l41DebugLevel >= dbglevel &&                         \
-        (Cs35l41DebugCatagories & (dbgcatagory)))                \
-	    {                                                           \
-		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, DRIVERNAME fmt, __VA_ARGS__);                             \
-	    }                                                           \
+#define Cs35l41Print(dbglevel, dbgcatagory, fmt, ...) {      							      \
+	DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, DRIVERNAME fmt, __VA_ARGS__); \
 }
 
 #endif

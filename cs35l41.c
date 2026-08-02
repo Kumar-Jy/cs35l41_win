@@ -1049,7 +1049,7 @@ OnInterruptIsr(
 	 * speaker out of Safe-Mode.
 	 */
 	if (status[0] & CS35L41_AMP_SHORT_ERR) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "Amp short error\n");
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d Amp short error\n", pDevice->UID);
 		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
 			CS35L41_AMP_SHORT_ERR);
 		cs35l41_reg_write(pDevice, CS35L41_PROTECT_REL_ERR_IGN, 0);
@@ -1062,7 +1062,7 @@ OnInterruptIsr(
 	}
 
 	if (status[0] & CS35L41_TEMP_WARN) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "Over temperature warning\n");
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d Over temperature warning\n", pDevice->UID);
 		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
 			CS35L41_TEMP_WARN);
 		cs35l41_reg_write(pDevice, CS35L41_PROTECT_REL_ERR_IGN, 0);
@@ -1075,7 +1075,7 @@ OnInterruptIsr(
 	}
 
 	if (status[0] & CS35L41_TEMP_ERR) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "Over temperature error\n");
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d Over temperature error\n", pDevice->UID);
 		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
 			CS35L41_TEMP_ERR);
 		cs35l41_reg_write(pDevice, CS35L41_PROTECT_REL_ERR_IGN, 0);
@@ -1088,7 +1088,7 @@ OnInterruptIsr(
 	}
 
 	if (status[0] & CS35L41_BST_OVP_ERR) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "VBST Over Voltage error\n");
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d VBST Over Voltage error\n", pDevice->UID);
 		cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2,
 			CS35L41_BST_EN_MASK, 0);
 		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
@@ -1106,7 +1106,7 @@ OnInterruptIsr(
 	}
 
 	if (status[0] & CS35L41_BST_DCM_UVP_ERR) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "DCM VBST Under Voltage Error\n");
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d DCM VBST Under Voltage Error\n", pDevice->UID);
 		cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2,
 			CS35L41_BST_EN_MASK, 0);
 		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
@@ -1124,7 +1124,7 @@ OnInterruptIsr(
 	}
 
 	if (status[0] & CS35L41_BST_SHORT_ERR) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "LBST error: powering off!\n");
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d LBST error: powering off!\n", pDevice->UID);
 		cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2,
 			CS35L41_BST_EN_MASK, 0);
 		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,

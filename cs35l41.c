@@ -1573,10 +1573,10 @@ Cs35l41ApplyOrientation(PCS35L41_CONTEXT pDevice)
 {
 	static const INT32 slot_map[4][4] = {
 		// UID 0  UID 1  UID 2  UID 3
-		{   1,     1,     0,     0   },  // TL+BL=L, BR+TR=R
-		{   0,     0,     1,     1   },  // BR+TR=L, TL+BL=R
-		{   0,     1,     0,     1   },  // BL+BR=L, TL+TR=R
-		{   1,     0,     1,     0   },  // TL+TR=L, BR+BL=R
+		{   1,     1,     0,     0   },  // TL+BL=L, BR+TR=R PORTRAIT
+		{   1,     0,     1,     0   },  // TL+TR=L, BR+BL=R LANDSCAPE_90
+		{   0,     0,     1,     1   },  // BR+TR=L, TL+BL=R PORTRAIT_REVERSED
+		{   0,     1,     0,     1   },  // BL+BR=L, TL+TR=R LANDSCAPE_270
 	};
 
 	INT32 orientation = (INT32)g_OrientationState;

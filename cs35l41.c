@@ -1271,6 +1271,10 @@ StartCodec(
 
 	cs35l41_reg_write(pDevice, CS35L41_IRQ1_MASK1, CS35L41_INT1_MASK_DEFAULT);
 
+	cs35l41_set_dai_fmt(pDevice);
+
+	cs35l41_pcm_hw_params(pDevice);
+
 	//Load DSP firmware
 	status = cs35l41_dsp_init(pDevice);
 	if (!NT_SUCCESS(status))
@@ -1307,12 +1311,6 @@ StartCodec(
 	if (dout_hiz <= CS35L41_ASP_DOUT_HIZ_MASK && dout_hiz >= 0)
 		cs35l41_reg_update_bits(pDevice, CS35L41_SP_HIZ_CTRL, CS35L41_ASP_DOUT_HIZ_MASK, dout_hiz);
 
-	cs35l41_set_dai_fmt(pDevice);
-
-	cs35l41_pcm_hw_params(pDevice);
-
-	cs35l41_amp_enable(pDevice);
-
 	cs35l41_reg_write(pDevice, CS35L41_AMP_DIG_VOL_CTRL, 0x00008004);
 
 	cs35l41_reg_write(pDevice, CS35L41_SP_ENABLES, 0x00030001);
@@ -1332,6 +1330,8 @@ StartCodec(
 
 	cs35l41_reg_update_bits(pDevice, CS35L41_VPBR_CFG, 0x7FFFFFF, 33575688);
 	cs35l41_reg_update_bits(pDevice, CS35L41_NG_CFG, 0x3FFF, 16245);
+
+	cs35l41_amp_enable(pDevice);
 
 	Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
 		"Started! REV:%X UID:%d\n", reg_revid, pDevice->UID);

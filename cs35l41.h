@@ -59,6 +59,7 @@ enum cs_dsp_coeff_id {
 	CSPL_COEFF_CAL_STATUS,
 	CSPL_COEFF_CAL_CHECKSUM,
 	CSPL_COEFF_CSPL_UPDATE_PARAMS,
+	CSPL_COEFF_CH_BAL,
 	CSPL_COEFF_HALO_STATE,
 	CSPL_COEFF_COUNT
 };
@@ -113,6 +114,8 @@ typedef struct _CS35L41_CONTEXT
 	UINT32 settings_count;
 
 	BOOLEAN DevicePoweredOn;
+
+	BOOLEAN BoostRecoveryUsed;
 
 	INT32 LastOrientation;
 } CS35L41_CONTEXT, *PCS35L41_CONTEXT;

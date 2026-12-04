@@ -27,6 +27,7 @@ static const struct cs_dsp_coeff_lookup cs_dsp_coeff_table[] = {
 	{ "CAL_STATUS",              10, 0xcd,    CSPL_COEFF_CAL_STATUS },
 	{ "CAL_CHECKSUM",            12, 0xcd,    CSPL_COEFF_CAL_CHECKSUM },
 	{ "CSPL_UPDATE_PARAMS_CONFIG", 25, 0xcd,  CSPL_COEFF_CSPL_UPDATE_PARAMS },
+	{ "CH_BAL",                   6, 0xcd,    CSPL_COEFF_CH_BAL },
 	{ "HALO_STATE",              10, 0x400a4, CSPL_COEFF_HALO_STATE },
 };
 
@@ -188,6 +189,8 @@ static NTSTATUS LoadSettingsTxt(UNICODE_STRING filePath, PCS35L41_CONTEXT pDevic
 				p++;
 			}
 			pDevice->settings[pDevice->settings_count++] = neg ? -(INT32)val : (INT32)val;
+		} else {
+			p++;
 		}
 	}
 
@@ -1022,6 +1025,8 @@ static NTSTATUS cs_dsp_resolve_coeff_addrs(PCS35L41_CONTEXT pDevice)
 
 	addrs->valid = TRUE;
 	for (INT32 i = 0; i < CSPL_COEFF_COUNT; i++) {
+		if (i == CSPL_COEFF_CH_BAL)
+			continue;
 		if (addrs->addr[i] == 0) {
 			addrs->valid = FALSE;
 			break;
@@ -1277,13 +1282,81 @@ VOID cs_dsp_halo_stop_core(PCS35L41_CONTEXT pDevice)
 			   HALO_CORE_SOFT_RESET_MASK, 1);
 }
 
+#define NABU_SPEAKER_COUNT 4
+#define NABU_CAL_VERSION   1
+
+typedef struct _NABU_SPEAKER_CAL {
+	UINT32 CalR;
+	UINT32 Status;
+	UINT32 Checksum;
+} NABU_SPEAKER_CAL;
+
+typedef struct _NABU_FACTORY_CAL_BLOB {
+	UINT32 Version;
+	NABU_SPEAKER_CAL Speakers[NABU_SPEAKER_COUNT];
+} NABU_FACTORY_CAL_BLOB;
+
+static VOID Cs35l41GetSpeakerCalibration(
+	_In_ UINT32 Uid,
+	_Out_ UINT32 *OutCalR,
+	_Out_ UINT32 *OutStatus,
+	_Out_ UINT32 *OutChecksum
+)
+{
+	static const NABU_SPEAKER_CAL defaultCal[NABU_SPEAKER_COUNT] = {
+		{ 9883, 1, 9884 },
+		{ 9546, 1, 9547 },
+		{ 9913, 1, 9914 },
+		{ 9438, 1, 9439 }
+	};
+	UNICODE_STRING keyPath;
+	UNICODE_STRING valName;
+	OBJECT_ATTRIBUTES objAttr;
+	HANDLE hKey = NULL;
+	UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(NABU_FACTORY_CAL_BLOB)];
+	ULONG resultLen = 0;
+	NTSTATUS status;
+
+	if (Uid >= NABU_SPEAKER_COUNT) {
+		*OutCalR = 8392;
+		*OutStatus = 1;
+		*OutChecksum = 8393;
+		return;
+	}
+
+	*OutCalR = defaultCal[Uid].CalR;
+	*OutStatus = defaultCal[Uid].Status;
+	*OutChecksum = defaultCal[Uid].Checksum;
+
+	RtlInitUnicodeString(&keyPath, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\cs35l41\\Parameters");
+	InitializeObjectAttributes(&objAttr, &keyPath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+
+	if (!NT_SUCCESS(ZwOpenKey(&hKey, KEY_READ, &objAttr))) {
+		return;
+	}
+
+	RtlInitUnicodeString(&valName, L"NabuFactoryCalibration");
+	status = ZwQueryValueKey(hKey, &valName, KeyValuePartialInformation, buf, sizeof(buf), &resultLen);
+	ZwClose(hKey);
+
+	if (NT_SUCCESS(status)) {
+		PKEY_VALUE_PARTIAL_INFORMATION info = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+		if (info->Type == REG_BINARY && info->DataLength >= sizeof(NABU_FACTORY_CAL_BLOB)) {
+			const NABU_FACTORY_CAL_BLOB *blob = (const NABU_FACTORY_CAL_BLOB *)info->Data;
+			if (blob->Version == NABU_CAL_VERSION && blob->Speakers[Uid].Status == 1) {
+				*OutCalR = blob->Speakers[Uid].CalR;
+				*OutStatus = blob->Speakers[Uid].Status;
+				*OutChecksum = blob->Speakers[Uid].Checksum;
+			}
+		}
+	}
+}
+
 NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 {
-	NTSTATUS status = STATUS_SUCCESS;
-	UINT32 st_ctl = 0;
-	BOOLEAN fw_running = FALSE;
-	UINT32 cal_r = 9883, cal_checksum = 9884;
+	UINT32 cal_r = 9883, cal_status = 1, cal_checksum = 9884;
 	struct cs_dsp_coeff_addrs *addrs = &pDevice->dsp.coeff_addrs;
+	NTSTATUS status;
 
 	if (!addrs->valid) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
@@ -1291,50 +1364,64 @@ NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 		return STATUS_UNSUCCESSFUL;
 	}
 
-	switch (pDevice->UID) {
-	case 0:
-		cal_r = 9883;
-		cal_checksum = 9884;
-		break;
-	case 1:
-		cal_r = 9546;
-		cal_checksum = 9547;
-		break;
-	case 2:
-		cal_r = 9913;
-		cal_checksum = 9914;
-		break;
-	case 3:
-		cal_r = 9438;
-		cal_checksum = 9439;
-		break;
-	default:
-		cal_r = 8392;
-		cal_checksum = 8393;
-		break;
-	}
+	Cs35l41GetSpeakerCalibration((UINT32)pDevice->UID, &cal_r, &cal_status, &cal_checksum);
 
-	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_AMBIENT], 30);
-	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_R], cal_r);
-	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_CHECKSUM], cal_checksum);
-
-	if (pDevice->settings_count > 0) {
-		cs35l41_reg_bulk_write(pDevice, addrs->addr[CSPL_COEFF_CSPL_UPDATE_PARAMS],
-			(UINT8 *)pDevice->settings,
-			pDevice->settings_count * sizeof(INT32));
-	} else {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-			"No settings loaded for UID %d\n", pDevice->UID);
-		status = STATUS_UNSUCCESSFUL;
+	status = cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_AMBIENT], 30);
+	if (!NT_SUCCESS(status))
 		return status;
+	status = cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_R], cal_r);
+	if (!NT_SUCCESS(status))
+		return status;
+	status = cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_CHECKSUM], cal_checksum);
+	if (!NT_SUCCESS(status))
+		return status;
+	status = cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_STATUS], cal_status);
+
+	return status;
+}
+
+NTSTATUS cs35l41_dsp_apply_settings(PCS35L41_CONTEXT pDevice)
+{
+	NTSTATUS status;
+	UINT32 st_ctl = 0;
+	BOOLEAN fw_running = FALSE;
+	UINT32 swapped[CS35L41_MAX_SETTINGS];
+	struct cs_dsp_coeff_addrs *addrs = &pDevice->dsp.coeff_addrs;
+
+	if (!addrs->valid || !pDevice->dsp.running) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs35l41_dsp_apply_settings: DSP not ready\n");
+		return STATUS_INVALID_DEVICE_STATE;
 	}
-	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_STATUS], 1);
 
-	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CSPL_COMMAND], CSPL_CMD_UPDATE_PARAM);
+	if (pDevice->settings_count == 0) {
+		Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
+			"No settings loaded for UID %d, keeping coefficient defaults\n", pDevice->UID);
+		return STATUS_SUCCESS;
+	}
 
-	for (int i = 0; i < 5; i++) {
-		cs35l41_reg_read(pDevice, addrs->addr[CSPL_COEFF_CSPL_STATE], &st_ctl);
-		if (st_ctl == CSPL_ST_RUNNING) {
+	if (pDevice->settings_count > CS35L41_MAX_SETTINGS) {
+		return STATUS_INVALID_BUFFER_SIZE;
+	}
+
+	/* Halo DSP memory is big-endian over I2C; bulk writes bypass per-word swapping. */
+	for (UINT32 i = 0; i < pDevice->settings_count; i++) {
+		swapped[i] = _byteswap_ulong((UINT32)pDevice->settings[i]);
+	}
+
+	status = cs35l41_reg_bulk_write(pDevice, addrs->addr[CSPL_COEFF_CSPL_UPDATE_PARAMS],
+		(UINT8 *)swapped,
+		pDevice->settings_count * sizeof(UINT32));
+	if (!NT_SUCCESS(status))
+		return status;
+
+	status = cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CSPL_COMMAND], CSPL_CMD_UPDATE_PARAM);
+	if (!NT_SUCCESS(status))
+		return status;
+
+	for (int i = 0; i < 20; i++) {
+		status = cs35l41_reg_read(pDevice, addrs->addr[CSPL_COEFF_CSPL_STATE], &st_ctl);
+		if (NT_SUCCESS(status) && st_ctl == CSPL_ST_RUNNING) {
 			Cs35l41Print(DEBUG_LEVEL_VERBOSE, DBG_INIT,
 				"CSPL STATE == RUNNING (%u attempt)\n", i);
 			fw_running = TRUE;
@@ -1345,12 +1432,12 @@ NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 	}
 
 	if (!fw_running) {
-		Cs35l41Print(DEBUG_LEVEL_VERBOSE, DBG_INIT,
-			"CSPL_STATE (%d) is not running\n", st_ctl);
-		status = STATUS_UNSUCCESSFUL;
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"CSPL_STATE (%d) is not running after param update\n", st_ctl);
+		return STATUS_UNSUCCESSFUL;
 	}
 
-	return status;
+	return STATUS_SUCCESS;
 }
 
 NTSTATUS cs35l41_dsp_init(PCS35L41_CONTEXT pDevice) {
@@ -1364,7 +1451,9 @@ NTSTATUS cs35l41_dsp_init(PCS35L41_CONTEXT pDevice) {
 	if (!NT_SUCCESS(status))
 		return status;
 
-    cs35l41_reg_write(pDevice, CS35L41_DSP1_RX5_SRC, CS35L41_INPUT_SRC_VPMON);
+	cs35l41_reg_write(pDevice, CS35L41_DSP1_RX1_SRC, CS35L41_INPUT_SRC_ASPRX1);
+	cs35l41_reg_write(pDevice, CS35L41_DSP1_RX2_SRC, CS35L41_INPUT_SRC_ASPRX2);
+	cs35l41_reg_write(pDevice, CS35L41_DSP1_RX5_SRC, CS35L41_INPUT_SRC_VPMON);
 	cs35l41_reg_write(pDevice, CS35L41_DSP1_RX6_SRC, CS35L41_INPUT_SRC_CLASSH);
 	cs35l41_reg_write(pDevice, CS35L41_DSP1_RX7_SRC, CS35L41_INPUT_SRC_TEMPMON);
 	cs35l41_reg_write(pDevice, CS35L41_DSP1_RX8_SRC, CS35L41_INPUT_SRC_RSVD);

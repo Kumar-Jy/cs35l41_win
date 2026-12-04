@@ -8,7 +8,7 @@ Class       = Media
 ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider    = %ManufacturerName%
 CatalogFile = cs35l41.cat
-DriverVer   = 01/01/2023,1.0.0.1
+DriverVer   = 12/03/2026,12.0.0.1
 PnpLockdown = 1
 
 [DestinationDirs]
@@ -42,6 +42,7 @@ TL-music.txt = 1
 ; ones on XP and later.
 [Standard.NT$ARCH$]
 %cs35l41.DeviceDesc%=cs35l41_Device, ACPI\CSCL3541
+%cs35l41.DeviceDesc%=cs35l41_Device, ACPI\10133541
 
 [cs35l41_Device.NT]
 CopyFiles=Drivers_Dir
@@ -78,16 +79,16 @@ AddService = cs35l41,%SPSVCINST_ASSOCSERVICE%, cs35l41_Service_Inst
 [cs35l41_Service_Inst]
 DisplayName    = %cs35l41.SVCDESC%
 ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
-StartType      = 3               ; SERVICE_DEMAND_START 
+StartType      = 3               ; SERVICE_DEMAND_START
 ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
 ServiceBinary  = %13%\cs35l41.sys
 LoadOrderGroup = Base
 
 [Strings]
-SPSVCINST_ASSOCSERVICE= 0x00000002
-ManufacturerName   = "remtrik"
-DiskName           = "CS35L41 Installation Disk"
-cs35l41.DeviceDesc = "Cirrus Logic CS35L41 Codec" ; Cirrus Logic CS35L41 I2S Amplifier
-cs35l41.SVCDESC    = "CS35L41 Service"
+SPSVCINST_ASSOCSERVICE = 0x00000002
+ManufacturerName       = "Kumar-Jy"
+DiskName               = "CS35L41 Installation Disk"
+cs35l41.DeviceDesc     = "Cirrus Logic CS35L41 Codec"
+cs35l41.SVCDESC        = "CS35L41 Service"
 
-REG_SZ                  = 0x00000000
+REG_SZ                 = 0x00000000

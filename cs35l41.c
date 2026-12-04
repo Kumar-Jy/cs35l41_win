@@ -742,7 +742,9 @@ static NTSTATUS cs35l41_pcm_hw_params(PCS35L41_CONTEXT pDevice)
 		CS35L41_ASP_RX_WL_MASK,
 		asp_wl << CS35L41_ASP_RX_WL_SHIFT);
 
-	Cs35l41ApplyOrientation(pDevice);
+	cs35l41_reg_update_bits(pDevice, CS35L41_SP_FRAME_RX_SLOT,
+		CS35L41_ASP_RX1_SLOT_MASK | CS35L41_ASP_RX2_SLOT_MASK,
+		(0 << CS35L41_ASP_RX1_SLOT_SHIFT) | (1 << CS35L41_ASP_RX2_SLOT_SHIFT));
 
 	cs35l41_reg_update_bits(pDevice, CS35L41_SP_FORMAT,
 		CS35L41_ASP_WIDTH_TX_MASK,
@@ -951,10 +953,14 @@ GetDeviceUID(
 	}
 
 	if (outputBuffer->Signature != ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE) {
+		status = STATUS_ACPI_INVALID_DATA;
 		goto Exit;
 	}
 
-	if (outputBuffer->Count < 1) {
+	if (outputBuffer->Count < 1 ||
+		outputBuffer->Argument[0].Type != ACPI_METHOD_ARGUMENT_INTEGER ||
+		outputBuffer->Argument[0].DataLength < 1) {
+		status = STATUS_ACPI_INVALID_DATA;
 		goto Exit;
 	}
 
@@ -979,6 +985,70 @@ Exit:
 		WdfObjectDelete(outputMemory);
 	}
 	return status;
+}
+
+#define CS35L41_BOOST_FAULT_MASK \
+	(CS35L41_BST_OVP_ERR | CS35L41_BST_DCM_UVP_ERR | CS35L41_BST_SHORT_ERR)
+#define CS35L41_PROTECTION_FAULT_MASK \
+	(CS35L41_BOOST_FAULT_MASK | CS35L41_AMP_SHORT_ERR | CS35L41_TEMP_WARN | CS35L41_TEMP_ERR)
+
+static BOOLEAN
+cs35l41_handle_protection_faults(
+	_In_ PCS35L41_CONTEXT pDevice,
+	_In_ UINT32 faults
+)
+{
+	static const struct {
+		UINT32 irqBit;
+		UINT32 rlsBit;
+		const CHAR *label;
+	} faultMap[] = {
+		{ CS35L41_AMP_SHORT_ERR,   CS35L41_AMP_SHORT_ERR_RLS, "Amp short error" },
+		{ CS35L41_TEMP_WARN,       CS35L41_TEMP_WARN_ERR_RLS, "Over temperature warning" },
+		{ CS35L41_TEMP_ERR,        CS35L41_TEMP_ERR_RLS,      "Over temperature error" },
+		{ CS35L41_BST_OVP_ERR,     CS35L41_BST_OVP_ERR_RLS,   "VBST Over Voltage error" },
+		{ CS35L41_BST_DCM_UVP_ERR, CS35L41_BST_UVP_ERR_RLS,   "DCM VBST Under Voltage error" },
+		{ CS35L41_BST_SHORT_ERR,   CS35L41_BST_SHORT_ERR_RLS, "LBST short error" },
+	};
+
+	UINT32 boostMode = 0;
+	BOOLEAN hasBoostFault = (faults & CS35L41_BOOST_FAULT_MASK) != 0;
+	BOOLEAN allowBoostRestore = FALSE;
+
+	if (hasBoostFault) {
+		allowBoostRestore = !pDevice->BoostRecoveryUsed && !(faults & CS35L41_BST_SHORT_ERR);
+		pDevice->BoostRecoveryUsed = TRUE;
+
+		UINT32 pwr2 = 0;
+		if (NT_SUCCESS(cs35l41_reg_read(pDevice, CS35L41_PWR_CTRL2, &pwr2))) {
+			boostMode = pwr2 & CS35L41_BST_EN_MASK;
+			if (boostMode != 0) {
+				cs35l41_reg_write(pDevice, CS35L41_PWR_CTRL2, pwr2 & ~CS35L41_BST_EN_MASK);
+			}
+		}
+	}
+
+	/* Keep boost converter off until all latched status bits are cleared and released. */
+	for (UINT32 i = 0; i < ARRAY_SIZE(faultMap); i++) {
+		if (!(faults & faultMap[i].irqBit))
+			continue;
+
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d %s\n", pDevice->UID, faultMap[i].label);
+		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1, faultMap[i].irqBit);
+		cs35l41_reg_write(pDevice, CS35L41_PROTECT_REL_ERR_IGN, 0);
+		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN, faultMap[i].rlsBit, faultMap[i].rlsBit);
+		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN, faultMap[i].rlsBit, 0);
+	}
+
+	if (allowBoostRestore && boostMode == (CS35L41_BST_EN_DEFAULT << CS35L41_BST_EN_SHIFT)) {
+		UINT32 remaining = 0;
+		if (NT_SUCCESS(cs35l41_reg_read(pDevice, CS35L41_IRQ1_STATUS1, &remaining)) &&
+			!(remaining & CS35L41_PROTECTION_FAULT_MASK)) {
+			cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2, CS35L41_BST_EN_MASK, boostMode);
+		}
+	}
+
+	return TRUE;
 }
 
 BOOLEAN
@@ -1019,104 +1089,12 @@ OnInterruptIsr(
 	if (status[3] & CS35L41_OTP_BOOT_DONE) {
 		cs35l41_reg_update_bits(pDevice, CS35L41_IRQ1_MASK4,
 			CS35L41_OTP_BOOT_DONE, CS35L41_OTP_BOOT_DONE);
-	}
-
-	/*
-	 * The following interrupts require a
-	 * protection release cycle to get the
-	 * speaker out of Safe-Mode.
-	 */
-	if (status[0] & CS35L41_AMP_SHORT_ERR) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d Amp short error\n", pDevice->UID);
-		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
-			CS35L41_AMP_SHORT_ERR);
-		cs35l41_reg_write(pDevice, CS35L41_PROTECT_REL_ERR_IGN, 0);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_AMP_SHORT_ERR_RLS,
-			CS35L41_AMP_SHORT_ERR_RLS);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_AMP_SHORT_ERR_RLS, 0);
 		ret = TRUE;
 	}
 
-	if (status[0] & CS35L41_TEMP_WARN) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d Over temperature warning\n", pDevice->UID);
-		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
-			CS35L41_TEMP_WARN);
-		cs35l41_reg_write(pDevice, CS35L41_PROTECT_REL_ERR_IGN, 0);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_TEMP_WARN_ERR_RLS,
-			CS35L41_TEMP_WARN_ERR_RLS);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_TEMP_WARN_ERR_RLS, 0);
-		ret = TRUE;
-	}
-
-	if (status[0] & CS35L41_TEMP_ERR) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d Over temperature error\n", pDevice->UID);
-		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
-			CS35L41_TEMP_ERR);
-		cs35l41_reg_write(pDevice, CS35L41_PROTECT_REL_ERR_IGN, 0);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_TEMP_ERR_RLS,
-			CS35L41_TEMP_ERR_RLS);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_TEMP_ERR_RLS, 0);
-		ret = TRUE;
-	}
-
-	if (status[0] & CS35L41_BST_OVP_ERR) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d VBST Over Voltage error\n", pDevice->UID);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2,
-			CS35L41_BST_EN_MASK, 0);
-		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
-			CS35L41_BST_OVP_ERR);
-		cs35l41_reg_write(pDevice, CS35L41_PROTECT_REL_ERR_IGN, 0);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_BST_OVP_ERR_RLS,
-			CS35L41_BST_OVP_ERR_RLS);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_BST_OVP_ERR_RLS, 0);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2,
-			CS35L41_BST_EN_MASK,
-			CS35L41_BST_EN_DEFAULT << CS35L41_BST_EN_SHIFT);
-		ret = TRUE;
-	}
-
-	if (status[0] & CS35L41_BST_DCM_UVP_ERR) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d DCM VBST Under Voltage Error\n", pDevice->UID);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2,
-			CS35L41_BST_EN_MASK, 0);
-		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
-			CS35L41_BST_DCM_UVP_ERR);
-		cs35l41_reg_write(pDevice, CS35L41_PROTECT_REL_ERR_IGN, 0);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_BST_UVP_ERR_RLS,
-			CS35L41_BST_UVP_ERR_RLS);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_BST_UVP_ERR_RLS, 0);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2,
-			CS35L41_BST_EN_MASK,
-			CS35L41_BST_EN_DEFAULT << CS35L41_BST_EN_SHIFT);
-		ret = TRUE;
-	}
-
-	if (status[0] & CS35L41_BST_SHORT_ERR) {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_IOCTL, "UID:%d LBST error: powering off!\n", pDevice->UID);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2,
-			CS35L41_BST_EN_MASK, 0);
-		cs35l41_reg_write(pDevice, CS35L41_IRQ1_STATUS1,
-			CS35L41_BST_SHORT_ERR);
-		cs35l41_reg_write(pDevice, CS35L41_PROTECT_REL_ERR_IGN, 0);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_BST_SHORT_ERR_RLS,
-			CS35L41_BST_SHORT_ERR_RLS);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PROTECT_REL_ERR_IGN,
-			CS35L41_BST_SHORT_ERR_RLS, 0);
-		cs35l41_reg_update_bits(pDevice, CS35L41_PWR_CTRL2,
-			CS35L41_BST_EN_MASK,
-			CS35L41_BST_EN_DEFAULT << CS35L41_BST_EN_SHIFT);
-		ret = TRUE;
+	UINT32 faults = status[0] & ~masks[0] & CS35L41_PROTECTION_FAULT_MASK;
+	if (faults != 0) {
+		ret = cs35l41_handle_protection_faults(pDevice, faults);
 	}
 
 done:
@@ -1294,6 +1272,13 @@ StartCodec(
 	if (!NT_SUCCESS(status))
 		return status;
 
+	//Apply runtime speaker tuning after DSP core is active
+	status = cs35l41_dsp_apply_settings(pDevice);
+	if (!NT_SUCCESS(status))
+		return status;
+
+	Cs35l41ApplyOrientation(pDevice);
+
 	//cirrus,boost-peak-milliamp
 	INT32 bst_ipk = 4000;
 	//cirrus,boost-ind-nanohenry
@@ -1303,6 +1288,9 @@ StartCodec(
 
 	/* Required */
 	cs35l41_boost_config(pDevice, bst_ind, bst_cap, bst_ipk);
+	cs35l41_reg_update_bits(pDevice, CS35L41_BSTCVRT_VCTRL1, CS35L41_BST_CTL_MASK, 0);
+	cs35l41_reg_update_bits(pDevice, CS35L41_BSTCVRT_VCTRL2, CS35L41_BST_CTL_SEL_MASK,
+		CS35L41_BST_CTL_SEL_CLASSH);
 
 	//cirrus,asp-sdout-hiz
 	INT32 dout_hiz = 3;
@@ -1322,7 +1310,7 @@ StartCodec(
 	cs35l41_reg_write(pDevice, CS35L41_ASP_TX3_SRC, 0x00000000);
 	cs35l41_reg_write(pDevice, CS35L41_ASP_TX4_SRC, 0x00000000);
 
-	cs35l41_reg_write(pDevice, CS35L41_AMP_GAIN_CTRL, 0x00000253);
+	cs35l41_reg_write(pDevice, CS35L41_AMP_GAIN_CTRL, 0x00000153);
 
 	cs35l41_reg_write(pDevice, CS35L41_PWR_CTRL2, 0x00003721);
 
@@ -1336,6 +1324,7 @@ StartCodec(
 	Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
 		"Started! REV:%X UID:%d\n", reg_revid, pDevice->UID);
 
+	pDevice->BoostRecoveryUsed = FALSE;
 	pDevice->DevicePoweredOn = TRUE;
 	pDevice->LastOrientation = (INT32)g_OrientationState;
 	return status;
@@ -1579,22 +1568,35 @@ Cs35l41ApplyOrientation(PCS35L41_CONTEXT pDevice)
 		{   0,     1,     0,     1   },  // BL+BR=L, TL+TR=R LANDSCAPE_270
 	};
 
+	if (pDevice->UID < 0 || pDevice->UID >= CS35L41_MAX_INSTANCES)
+		return;
+
 	INT32 orientation = (INT32)g_OrientationState;
 	if (orientation < 0 || orientation > 3) orientation = 0;
 
 	INT32 rx1_slot = slot_map[orientation][pDevice->UID];
 
-	cs35l41_reg_update_bits(pDevice,
-		CS35L41_SP_FRAME_RX_SLOT,
-		CS35L41_ASP_RX1_SLOT_MASK,
-		rx1_slot << CS35L41_ASP_RX1_SLOT_SHIFT);
-	cs35l41_reg_update_bits(pDevice,
-		CS35L41_SP_FRAME_RX_SLOT,
-		CS35L41_ASP_RX2_SLOT_MASK,
-		(1 - rx1_slot) << CS35L41_ASP_RX2_SLOT_SHIFT);
+	if (pDevice->dsp.coeff_addrs.valid && pDevice->dsp.coeff_addrs.addr[CSPL_COEFF_CH_BAL] != 0) {
+		cs35l41_reg_update_bits(pDevice,
+			CS35L41_SP_FRAME_RX_SLOT,
+			CS35L41_ASP_RX1_SLOT_MASK | CS35L41_ASP_RX2_SLOT_MASK,
+			(0 << CS35L41_ASP_RX1_SLOT_SHIFT) | (1 << CS35L41_ASP_RX2_SLOT_SHIFT));
+		cs35l41_reg_write(pDevice,
+			pDevice->dsp.coeff_addrs.addr[CSPL_COEFF_CH_BAL],
+			rx1_slot ? 0x00400000 : 0x00000000);
+	} else {
+		cs35l41_reg_update_bits(pDevice,
+			CS35L41_SP_FRAME_RX_SLOT,
+			CS35L41_ASP_RX1_SLOT_MASK,
+			rx1_slot << CS35L41_ASP_RX1_SLOT_SHIFT);
+		cs35l41_reg_update_bits(pDevice,
+			CS35L41_SP_FRAME_RX_SLOT,
+			CS35L41_ASP_RX2_SLOT_MASK,
+			(1 - rx1_slot) << CS35L41_ASP_RX2_SLOT_SHIFT);
+	}
 
 	Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
-		"Orientation:%d UID:%d RX1_SLOT:%d\n",
+		"Orientation:%d UID:%d CH:%d\n",
 		orientation, pDevice->UID, rx1_slot);
 }
 

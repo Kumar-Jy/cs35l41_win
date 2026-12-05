@@ -1323,8 +1323,6 @@ VOID cs_dsp_halo_stop_core(PCS35L41_CONTEXT pDevice)
 NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 {
 	NTSTATUS status = STATUS_SUCCESS;
-	UINT32 st_ctl = 0;
-	BOOLEAN fw_running = FALSE;
 	UINT32 cal_r = 9883, cal_checksum = 9884;
 	struct cs_dsp_coeff_addrs *addrs = &pDevice->dsp.coeff_addrs;
 
@@ -1361,23 +1359,67 @@ NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_R], cal_r);
 	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_CHECKSUM], cal_checksum);
 
-	if (pDevice->settings_count > 0) {
-		cs35l41_reg_bulk_write(pDevice, addrs->addr[CSPL_COEFF_CSPL_UPDATE_PARAMS],
-			(UINT8 *)pDevice->settings,
-			pDevice->settings_count * sizeof(INT32));
-	} else {
-		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
-			"No settings loaded for UID %d\n", pDevice->UID);
-		status = STATUS_UNSUCCESSFUL;
-		return status;
-	}
 	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CAL_STATUS], 1);
 
-	cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CSPL_COMMAND], CSPL_CMD_UPDATE_PARAM);
+	return status;
+}
 
-	for (int i = 0; i < 5; i++) {
-		cs35l41_reg_read(pDevice, addrs->addr[CSPL_COEFF_CSPL_STATE], &st_ctl);
-		if (st_ctl == CSPL_ST_RUNNING) {
+NTSTATUS cs35l41_dsp_apply_settings(PCS35L41_CONTEXT pDevice)
+{
+	NTSTATUS status;
+	UINT32 st_ctl = 0;
+	BOOLEAN fw_running = FALSE;
+	UINT32 swapped[CS35L41_MAX_SETTINGS];
+	UINT32 readback[CS35L41_MAX_SETTINGS] = { 0 };
+	struct cs_dsp_coeff_addrs *addrs = &pDevice->dsp.coeff_addrs;
+
+	if (!addrs->valid || !pDevice->dsp.running) {
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"cs35l41_dsp_apply_settings: DSP not ready\n");
+		return STATUS_INVALID_DEVICE_STATE;
+	}
+
+	if (pDevice->settings_count == 0) {
+		Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
+			"No settings loaded for UID %d, keeping coefficient defaults\n", pDevice->UID);
+		return STATUS_SUCCESS;
+	}
+
+	if (pDevice->settings_count > CS35L41_MAX_SETTINGS)
+		return STATUS_INVALID_BUFFER_SIZE;
+
+	/* Halo DSP memory is big-endian over I2C; bulk writes bypass per-word swapping. */
+	for (UINT32 i = 0; i < pDevice->settings_count; i++)
+		swapped[i] = _byteswap_ulong((UINT32)pDevice->settings[i]);
+
+	status = cs35l41_reg_bulk_write(pDevice, addrs->addr[CSPL_COEFF_CSPL_UPDATE_PARAMS],
+		(UINT8 *)swapped, pDevice->settings_count * sizeof(UINT32));
+	if (!NT_SUCCESS(status))
+		return status;
+
+	status = cs35l41_reg_bulk_read(pDevice, addrs->addr[CSPL_COEFF_CSPL_UPDATE_PARAMS],
+		readback, pDevice->settings_count * sizeof(UINT32));
+	if (!NT_SUCCESS(status))
+		return status;
+
+	for (UINT32 i = 0; i < pDevice->settings_count; i++) {
+		if ((_byteswap_ulong(readback[i]) & 0xffffff) !=
+		    ((UINT32)pDevice->settings[i] & 0xffffff)) {
+			Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+				"cs35l41_dsp_apply_settings: word %u mismatch for UID %d\n",
+				i, pDevice->UID);
+			return STATUS_DEVICE_DATA_ERROR;
+		}
+	}
+
+	status = cs35l41_reg_write(pDevice, addrs->addr[CSPL_COEFF_CSPL_COMMAND],
+		CSPL_CMD_UPDATE_PARAM);
+	if (!NT_SUCCESS(status))
+		return status;
+
+	for (int i = 0; i < 20; i++) {
+		status = cs35l41_reg_read(pDevice, addrs->addr[CSPL_COEFF_CSPL_STATE], &st_ctl);
+		if (NT_SUCCESS(status) && st_ctl == CSPL_ST_RUNNING) {
 			Cs35l41Print(DEBUG_LEVEL_VERBOSE, DBG_INIT,
 				"CSPL STATE == RUNNING (%u attempt)\n", i);
 			fw_running = TRUE;
@@ -1388,12 +1430,12 @@ NTSTATUS cs35l41_dsp_configure(PCS35L41_CONTEXT pDevice)
 	}
 
 	if (!fw_running) {
-		Cs35l41Print(DEBUG_LEVEL_VERBOSE, DBG_INIT,
-			"CSPL_STATE (%d) is not running\n", st_ctl);
-		status = STATUS_UNSUCCESSFUL;
+		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
+			"CSPL_STATE (%d) is not running after param update\n", st_ctl);
+		return STATUS_UNSUCCESSFUL;
 	}
 
-	return status;
+	return STATUS_SUCCESS;
 }
 
 NTSTATUS cs35l41_dsp_init(PCS35L41_CONTEXT pDevice) {

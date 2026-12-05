@@ -1308,6 +1308,11 @@ StartCodec(
 	if (!NT_SUCCESS(status))
 		return status;
 
+	//Apply runtime speaker tuning after the DSP core is running
+	status = cs35l41_dsp_apply_settings(pDevice);
+	if (!NT_SUCCESS(status))
+		return status;
+
 	//cirrus,boost-peak-milliamp
 	INT32 bst_ipk = 4000;
 	//cirrus,boost-ind-nanohenry

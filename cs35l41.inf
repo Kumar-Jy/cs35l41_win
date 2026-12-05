@@ -8,7 +8,7 @@ Class       = Media
 ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider    = %ManufacturerName%
 CatalogFile = cs35l41.cat
-DriverVer   = 01/01/2023,1.0.0.1
+DriverVer   = 12/03/2026,12.0.0.1
 PnpLockdown = 1
 
 [DestinationDirs]
@@ -36,12 +36,13 @@ TL-music.txt = 1
 ;*****************************************
 
 [Manufacturer]
-%ManufacturerName%=Standard,NT$ARCH$
+%ManufacturerName%=Standard,NT$ARCH$.10.0...16299
 
 ; Decorated model section take precedence over undecorated 
 ; ones on XP and later.
-[Standard.NT$ARCH$]
+[Standard.NT$ARCH$.10.0...16299]
 %cs35l41.DeviceDesc%=cs35l41_Device, ACPI\CSCL3541
+%cs35l41.DeviceDesc%=cs35l41_Device, ACPI\10133541
 
 [cs35l41_Device.NT]
 CopyFiles=Drivers_Dir

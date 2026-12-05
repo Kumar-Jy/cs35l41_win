@@ -418,7 +418,7 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 	const struct cs35l41_otp_map_element_t* otp_map_match;
 	const struct cs35l41_otp_packed_element_t* otp_map;
 	NTSTATUS status;
-	UINT32 bit_offset, word_offset;
+	INT32 bit_offset, word_offset;
 	UINT32 bit_sum = 8;
 	UINT32 otp_val, otp_id_reg;
 	UINT32* otp_mem;
@@ -430,6 +430,8 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 	);
 	if (!otp_mem)
 		return STATUS_NO_MEMORY;
+
+	RtlZeroMemory(otp_mem, sizeof(*otp_mem) * CS35L41_OTP_SIZE_WORDS);
 
 	status = cs35l41_reg_read(pDevice, CS35L41_OTPID, &otp_id_reg);
 	if (!NT_SUCCESS(status)) {
@@ -447,12 +449,17 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 		goto exit;
 	}
 
-	status = cs35l41_reg_bulk_read(pDevice, CS35L41_OTP_MEM0, otp_mem, CS35L41_OTP_SIZE_WORDS);
+	/* OTP memory words arrive big-endian over I2C; read the full 128-byte table and byte-swap. */
+	status = cs35l41_reg_bulk_read(pDevice, CS35L41_OTP_MEM0, otp_mem,
+		sizeof(*otp_mem) * CS35L41_OTP_SIZE_WORDS);
 	if (!NT_SUCCESS(status)) {
 		Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 			"Read OTP Mem failed: %d\n", status);
 		goto exit;
 	}
+
+	for (UINT32 i = 0; i < CS35L41_OTP_SIZE_WORDS; i++)
+		otp_mem[i] = _byteswap_ulong(otp_mem[i]);
 
 	otp_map = otp_map_match->map;
 
@@ -463,7 +470,10 @@ NTSTATUS cs35l41_otp_unpack(PCS35L41_CONTEXT pDevice)
 		Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
 			"bitoffset= %d, word_offset=%d, bit_sum mod 32=%d, otp_map[i].size = %u\n",
 			bit_offset, word_offset, bit_sum % 32, otp_map[i].size);
-		if (bit_offset + otp_map[i].size - 1 >= 32) {
+		if (otp_map[i].size == 0) {
+			otp_val = 0;
+		}
+		else if (bit_offset + (INT32)otp_map[i].size - 1 >= 32) {
 			otp_val = (otp_mem[word_offset] &
 				GENMASK(31, bit_offset)) >> bit_offset;
 			otp_val |= (otp_mem[++word_offset] &
@@ -951,10 +961,14 @@ GetDeviceUID(
 	}
 
 	if (outputBuffer->Signature != ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE) {
+		status = STATUS_ACPI_INVALID_DATA;
 		goto Exit;
 	}
 
-	if (outputBuffer->Count < 1) {
+	if (outputBuffer->Count < 1 ||
+		outputBuffer->Argument[0].Type != ACPI_METHOD_ARGUMENT_INTEGER ||
+		outputBuffer->Argument[0].DataLength < 1) {
+		status = STATUS_ACPI_INVALID_DATA;
 		goto Exit;
 	}
 

@@ -188,6 +188,8 @@ static NTSTATUS LoadSettingsTxt(UNICODE_STRING filePath, PCS35L41_CONTEXT pDevic
 				p++;
 			}
 			pDevice->settings[pDevice->settings_count++] = neg ? -(INT32)val : (INT32)val;
+		} else {
+			p++;
 		}
 	}
 
@@ -417,6 +419,45 @@ static NTSTATUS cs_dsp_parse_coeff(PCS35L41_CONTEXT pDevice, const struct wmfw_r
 	return status;
 }
 
+/* Split large DSP memory writes into <=4 KiB transfers aligned to each window's packing unit. */
+static NTSTATUS cs_dsp_write_blocks(
+	PCS35L41_CONTEXT pDevice,
+	UINT32 reg,
+	const UINT8 *data,
+	UINT32 len,
+	INT32 type
+)
+{
+	UINT32 burstMultiple = sizeof(UINT32);
+	switch (type) {
+	case WMFW_HALO_PM_PACKED:
+		burstMultiple = 20;
+		break;
+	case WMFW_HALO_XM_PACKED:
+	case WMFW_HALO_YM_PACKED:
+		burstMultiple = 12;
+		break;
+	default:
+		break;
+	}
+
+	const UINT32 maxBurst = 4096 - (4096 % burstMultiple);
+	if ((reg % sizeof(UINT32)) != 0 || (len % sizeof(UINT32)) != 0)
+		return STATUS_INVALID_IMAGE_FORMAT;
+
+	while (len != 0) {
+		UINT32 chunk = (len < maxBurst) ? len : maxBurst;
+		NTSTATUS status = cs35l41_reg_bulk_write(pDevice, reg, (UINT8 *)data, chunk);
+		if (!NT_SUCCESS(status))
+			return status;
+		data += chunk;
+		reg += chunk;
+		len -= chunk;
+	}
+
+	return STATUS_SUCCESS;
+}
+
 NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware, UINT32 file_size)
 {
 	NTSTATUS status = STATUS_SUCCESS;
@@ -558,7 +599,7 @@ NTSTATUS cs_dsp_load(PCS35L41_CONTEXT pDevice, UINT8 *wmfw_firmware, UINT32 file
 			Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 				"wmfw.%d: %s write %d bytes to 0x%x (off=0x%x)\n",
 				regions, region_name, region->len, reg, offset);
-			status = cs35l41_reg_bulk_write(pDevice, reg, buf, region->len);
+			status = cs_dsp_write_blocks(pDevice, reg, buf, region->len, type);
 			if (!NT_SUCCESS(status)) {
 				Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 					"wmfw.%d: Failed to write %d bytes to 0x%x: 0x%x\n",
@@ -982,11 +1023,13 @@ NTSTATUS cs_dsp_load_coeff(PCS35L41_CONTEXT pDevice, UINT8 *coeff_firmware, UINT
 			Cs35l41Print(DEBUG_LEVEL_INFO, DBG_INIT,
 				"coef.%d: Writing %d bytes at %x\n",
 				blocks, blk->len, reg);
-			status = cs35l41_reg_bulk_write(pDevice, reg, buf, blk->len);
+			status = cs_dsp_write_blocks(pDevice, reg, buf, blk->len, type);
 			if (!NT_SUCCESS(status)) {
 				Cs35l41Print(DEBUG_LEVEL_ERROR, DBG_INIT,
 					"coef.%d: Failed to write to %x in %s: %d\n",
 					blocks, reg, region_name, status);
+				ExFreePoolWithTag(buf, CS35L41_POOL_TAG);
+				goto end;
 			}
 			ExFreePoolWithTag(buf, CS35L41_POOL_TAG);
 		}
